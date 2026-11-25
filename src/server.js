@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanAlias, deriveKey, hashPassword, newTotpSecret, randomToken, RateLimiter, requestIp, tokenDigest, verifyPassword, verifyTotp, timingEqual } from './security.js';
+import { cleanAlias, deriveKey, hashPassword, LoginGuard, newTotpSecret, randomToken, RateLimiter, requestIp, tokenDigest, verifyPassword, verifyPasswordAsync, verifyTotp, verifyTotpStep, timingEqual } from './security.js';
 import { Store } from './store.js';
 import { dropRouteRuntime, getRuntimeStatus, handleUpgrade, makeProxyHandler, RELAY_SERVER_OPTIONS, validateUpstreamList } from './proxy.js';
 import { Metrics } from './metrics.js';
@@ -13,7 +13,7 @@ import { adminRelative, isRootAdminRequest, normalizeAdminPath } from './admin-p
 import { customConnectionKey } from './connection-key.js';
 import { isRouteAuthKey, newRouteAuthKey, ROUTE_AUTH_VERSION, routeChannels, routeTokenDigest } from './route-auth.js';
 import { LocalAgent } from './local-agent.js';
-import { agentEntryUrl, deploymentId, ensureLocalDeployment, LOCAL_AGENT_ID, normalizeAgentDomain, publicAgent, removeRouteDeployments, replaceAgentDeployments, routeEntryBaseUrl } from './agent-registry.js';
+import { agentEntryUrl, deploymentId, ensureLocalDeployment, LOCAL_AGENT_ID, normalizeAgentDomain, publicAgent, removeRouteDeployments, replaceAgentDeployments, routeEntryBaseUrl, routeEntryEndpoints } from './agent-registry.js';
 import { AgentApi, enrollmentInstallCommand, issueEnrollment, normalizeCertificateEmail } from './agent-api.js';
 import { aggregateTelemetry, sanitizeTelemetry, telemetryFromMetrics } from './telemetry.js';
 import { activeLocalDomain, baseHostname, domainRequestRole, readDomainStatus, requestDomainSwitch } from './domain-control.js';
@@ -45,6 +45,18 @@ store.data.sessions = sessions;
 function pruneSessions(){const now=Date.now();for(const [sid,session] of Object.entries(sessions))if(!session||Number(session.expires)<now)delete sessions[sid];for(const [sid] of Object.entries(sessions).sort((a,b)=>Number(b[1].expires)-Number(a[1].expires)).slice(16))delete sessions[sid]}
 pruneSessions();
 const loginLimiter = new RateLimiter(6, 5 * 60_000);
+const setupLimiter = new RateLimiter(6, 10 * 60_000);
+const accountLimiter = new RateLimiter(10, 5 * 60_000);
+const loginGuard = new LoginGuard();
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+let lastDeniedAuditAt = 0;
+function auditLoginDenied(remoteIp) {
+  const now = Date.now();
+  if (now - lastDeniedAuditAt >= 60_000) {
+    lastDeniedAuditAt = now;
+    store.audit('login.denied', remoteIp);
+  }
+}
 const ui = fs.readFileSync(path.join(ROOT, 'web', 'index.html'),'utf8').replace('APP_JS',`app.js?v=${APP_VERSION}`).replace('STYLE_CSS',`style.css?v=${APP_VERSION}`).replace('HELP_CSS',`help.css?v=${APP_VERSION}`).replaceAll('APP_VERSION',APP_VERSION);
 const appjs = fs.readFileSync(path.join(ROOT,'web','app.js'));
 const stylesheet = fs.readFileSync(path.join(ROOT,'web','style.css'));
@@ -61,7 +73,7 @@ async function body(req, limit = 32 * 1024) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw Object.assign(new Error('invalid JSON'), { status: 400 }); }
 }
 function cookies(req) { return Object.fromEntries(String(req.headers.cookie || '').split(';').map(v=>v.trim().split('=').map(decodeURIComponent)).filter(v=>v.length===2)); }
-function auth(req) { const sid = cookies(req).aegis_session, s = Object.prototype.hasOwnProperty.call(sessions,sid)?sessions[sid]:null; if (!s || s.expires < Date.now()) { if(sid&&s){delete sessions[sid];store.save()} return null; } s.expires = Date.now() + 30 * 60_000; return { sid, ...s }; }
+function auth(req) { const sid = cookies(req).aegis_session, s = Object.prototype.hasOwnProperty.call(sessions,sid)?sessions[sid]:null; const now = Date.now(); if (!s || s.expires < now || (s.createdAt && now - Number(s.createdAt) > SESSION_MAX_AGE_MS)) { if(sid&&s){delete sessions[sid];store.save()} return null; } s.expires = now + 30 * 60_000; return { sid, ...s }; }
 function requireAuth(req) { const s = auth(req); if (!s) throw Object.assign(new Error('登录已失效，请重新登录'), { status: 401 }); if (!timingEqual(req.headers['x-csrf-token'] || '', s.csrf)) throw Object.assign(new Error('安全校验已失效，请重新登录'), { status: 403 }); return s; }
 function routeUpstreams(r) { return r.upstreams?.length?r.upstreams:(r.upstream?[r.upstream]:[]); }
 function cleanProfile(value = {}) {
@@ -98,7 +110,7 @@ function newChannel(label,accessKey){const key=connectionKey(accessKey),routeAut
 function channelList(r){return routeChannels(r).map(ch=>({id:ch.id,label:ch.label||(ch.id==='default'?'默认':''),createdAt:ch.createdAt||r.createdAt||null,isDefault:ch.id==='default'}));}
 // Channel list WITH each channel's client URL (for the operator to copy and hand out).
 function channelCredentials(r){return routeChannels(r).map(ch=>({id:ch.id,label:ch.label||(ch.id==='default'?'默认':''),isDefault:ch.id==='default',clientPath:ch.accessKey?`/${r.alias}/${ch.accessKey}/`:`/${r.alias}/`}));}
-function publicRoute(r) { return { id:r.id, alias:r.alias, name:r.name, enabled:r.enabled, upstreams:routeUpstreams(r), allowPrivate:r.allowPrivate, tlsVerify:r.tlsVerify, accessMode:r.accessMode||'key', authMigrationRequired:r.authMigrationRequired===true, showOnHome:r.showOnHome===true, clientProfile:r.clientProfile||{enabled:false},streamRewrite:r.streamRewrite||{enabled:false,domains:[]},tags:r.tags||[],notes:r.notes||'',favorite:r.favorite===true,sortOrder:Number(r.sortOrder||0),speedLimitMbps:Number(r.speedLimitMbps||0),monthlyQuotaGB:Number(r.monthlyQuotaGB||0),reminderDays:Number(r.reminderDays||0),accessAlertThreshold:Number(r.accessAlertThreshold||0),channels:channelList(r),reminderLastAt:r.reminderLastAt||null,createdAt:r.createdAt,updatedAt:r.updatedAt }; }
+function publicRoute(r) { return { id:r.id, alias:r.alias, name:r.name, enabled:r.enabled, upstreams:routeUpstreams(r), allowPrivate:r.allowPrivate, tlsVerify:r.tlsVerify, accessMode:r.accessMode||'key', authMigrationRequired:r.authMigrationRequired===true, showOnHome:r.showOnHome===true, clientProfile:r.clientProfile||{enabled:false},streamRewrite:r.streamRewrite||{enabled:false,domains:[]},tags:r.tags||[],notes:r.notes||'',favorite:r.favorite===true,sortOrder:Number(r.sortOrder||0),speedLimitMbps:Number(r.speedLimitMbps||0),monthlyQuotaGB:Number(r.monthlyQuotaGB||0),reminderDays:Number(r.reminderDays||0),accessAlertThreshold:Number(r.accessAlertThreshold||0),channels:channelList(r),endpoints:routeEndpoints(r),reminderLastAt:r.reminderLastAt||null,createdAt:r.createdAt,updatedAt:r.updatedAt }; }
 function localDomainStatus(){const status=readDomainStatus(cfg.dataFile);if(!status)return null;if(status.state==='active'&&status.currentDomain&&status.currentDomain!==configuredLocalDomain)return{...status,state:'applying',message:'Nginx 已切换，面板服务正在重新载入配置'};return status}
 // A switch that finished and already matches the live endpoint is not news: the "当前生效域名"
 // field and the sync pill already show it, so surfacing a permanent green "已生效" banner is just
@@ -113,7 +125,8 @@ function clientBaseUrl(){return cfg.localProxyBaseUrl||cfg.publicBaseUrl}
 // A node deployed to a remote agent is distributed on that agent's own domain/IP, not the panel's, so
 // its shown client address must reflect that entry (falling back to the panel when served locally).
 function routeBaseUrl(route){return routeEntryBaseUrl(store.data,route.id,clientBaseUrl())}
-function credentialsFor(route,accessKey){return{...clientCredentials(route,accessKey),publicBaseUrl:routeBaseUrl(route)}}
+function routeEndpoints(route){return routeEntryEndpoints(store.data,route.id,clientBaseUrl())}
+function credentialsFor(route,accessKey){const endpoints=routeEndpoints(route),cred=clientCredentials(route,accessKey);return{...cred,publicBaseUrl:routeBaseUrl(route),endpoints:endpoints.map(ep=>({...ep,clientUrl:`${ep.baseUrl.replace(/\/$/,'')}${cred.clientPath}`}))}}
 function checkedAlias(value){const alias=cleanAlias(value);if(['r','api','gateway','app','index','index.html','favicon.ico'].includes(alias))throw new Error('alias is reserved');return alias;}
 function machineTelemetryList(){
   const localSnapshot=metrics.snapshot(localAgent.routeSource.getRoutes()),localTelemetry=telemetryFromMetrics(localSnapshot),localRecord=store.data.agents.find(agent=>agent.id===LOCAL_AGENT_ID)||{id:LOCAL_AGENT_ID,name:'主代理机器'},localView=agentView(localRecord);
@@ -166,19 +179,43 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   if (req.method === 'GET' && rel === '/branding') return json(res, 200, { icon:store.data.settings.panelIcon||'' });
   if (req.method === 'POST' && rel === '/setup') {
     if (store.data.admin) return json(res, 409, { error:'already initialized' });
+    if (!setupLimiter.take(ip(req))) return json(res, 429, { error:'try again later' });
     const b = await body(req); if (!cfg.setupToken || !timingEqual(b.setupToken || '', cfg.setupToken)) { store.audit('setup.denied', ip(req)); return json(res, 403, { error:'invalid setup token' }); }
     // A fresh install is password-only; two-factor is opt-in from 个人设置 afterwards.
-    store.data.admin = { username:String(b.username || 'admin').slice(0,64), passwordHash:hashPassword(b.password), totpSecret:null, recoveryDigests:[], createdAt:new Date().toISOString() };
+    store.data.admin = { username:String(b.username || 'admin').slice(0,64), passwordHash:hashPassword(b.password), totpSecret:null, lastTotpStep:null, recoveryDigests:[], createdAt:new Date().toISOString() };
     store.audit('admin.initialized', ip(req));
     return json(res, 201, { totpEnabled:false });
   }
   if (req.method === 'POST' && rel === '/login') {
-    if (!store.data.admin || !loginLimiter.take(ip(req))) { store.audit('login.denied', ip(req)); return json(res, 429, { error:'try again later' }); }
+    const clientIp = ip(req);
+    const guard = loginGuard.check();
+    if (!store.data.admin || !loginLimiter.take(clientIp) || !guard.allowed) {
+      auditLoginDenied(clientIp);
+      return json(res, 429, { error:'try again later' }, guard.retryAfter ? { 'retry-after': String(guard.retryAfter) } : {});
+    }
     const b = await body(req), a = store.data.admin, totpOn = !!a.totpSecret;
-    let second = !totpOn || verifyTotp(a.totpSecret, b.code);
-    if (totpOn && !second && b.recovery) { const d=tokenDigest(String(b.recovery),key), idx=(a.recoveryDigests||[]).findIndex(x=>timingEqual(x,d)); if(idx>=0){a.recoveryDigests.splice(idx,1);store.save();second=true;} }
-    if (!verifyPassword(b.password || '', a.passwordHash) || !second) { store.audit('login.failed', ip(req)); return json(res, 401, { error:'invalid credentials' }); }
-    const sid=randomToken(), csrf=randomToken(24); sessions[sid]={csrf,expires:Date.now()+30*60_000};pruneSessions();store.audit('login.success',ip(req));
+    const pwOk = await verifyPasswordAsync(b.password || '', a.passwordHash);
+    let matchedStep = null, recoveryIdx = -1;
+    if (totpOn) {
+      matchedStep = verifyTotpStep(a.totpSecret, b.code, Date.now(), a.lastTotpStep ?? null);
+      if (matchedStep === null && b.recovery) {
+        const d = tokenDigest(String(b.recovery).trim(), key);
+        recoveryIdx = (a.recoveryDigests || []).findIndex(x => timingEqual(x, d));
+      }
+    }
+    const secondOk = !totpOn || matchedStep !== null || recoveryIdx >= 0;
+    if (!pwOk || !secondOk) {
+      loginGuard.recordFailure();
+      store.audit('login.failed', clientIp);
+      return json(res, 401, { error:'invalid credentials' });
+    }
+    loginGuard.recordSuccess();
+    if (totpOn && matchedStep !== null) a.lastTotpStep = matchedStep;
+    else if (totpOn && recoveryIdx >= 0) a.recoveryDigests.splice(recoveryIdx, 1);
+    const now = Date.now(), sid = randomToken(), csrf = randomToken(24);
+    sessions[sid] = { csrf, createdAt: now, expires: now + 30 * 60_000 };
+    pruneSessions();
+    store.audit('login.success', clientIp);
     const cookie=`aegis_session=${encodeURIComponent(sid)}; HttpOnly; SameSite=Strict; Path=${cookiePath}; Max-Age=604800${cfg.secureCookies?'; Secure':''}`; return json(res,200,{csrf},{'set-cookie':cookie});
   }
   if (req.method === 'POST' && rel === '/logout') { const s=requireAuth(req);delete sessions[s.sid];store.audit('logout',ip(req));return json(res,200,{ok:true},{'set-cookie':`aegis_session=; HttpOnly; SameSite=Strict; Path=${cookiePath}; Max-Age=0`}); }
@@ -186,7 +223,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   // holds the HttpOnly, SameSite=Strict session cookie. No CSRF token is required to read it, and the
   // strict cookie plus same-origin policy keep it unreadable to other sites.
   if (req.method === 'GET' && rel === '/session') { const s=auth(req); if(!s) return json(res,401,{error:'登录已失效，请重新登录'}); return json(res,200,{csrf:s.csrf,username:store.data.admin?.username||''}); }
-  requireAuth(req);
+  const session = requireAuth(req);
   const admin=()=>store.data.admin;
   const otpUri=secret=>`otpauth://totp/${encodeURIComponent(`AegisRelay:${admin().username}`)}?secret=${secret}&issuer=AegisRelay&digits=6&period=30`;
   if (req.method === 'GET' && rel === '/account') return json(res,200,{username:admin().username,totpEnabled:!!admin().totpSecret,recoveryRemaining:(admin().recoveryDigests||[]).length});
@@ -198,37 +235,44 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
     return json(res,200,{ok:true,icon});
   }
   if (req.method === 'POST' && rel === '/account/password') {
+    if (!accountLimiter.take(ip(req))) return json(res,429,{error:'操作过于频繁，请稍后再试'});
     const b=await body(req);
-    if(!verifyPassword(b.currentPassword||'',admin().passwordHash)){store.audit('account.password_denied',ip(req));return json(res,401,{error:'当前密码不正确'});}
+    if(!(await verifyPasswordAsync(b.currentPassword||'',admin().passwordHash))){store.audit('account.password_denied',ip(req));return json(res,401,{error:'当前密码不正确'});}
     admin().passwordHash=hashPassword(b.newPassword||'');
+    for(const sid of Object.keys(sessions))if(sid!==session.sid)delete sessions[sid];
     store.audit('account.password_changed',ip(req));store.save();
     return json(res,200,{ok:true});
   }
   // Enrolment is two-step: the secret stays pending until a generated code proves the app has it.
   if (req.method === 'POST' && rel === '/account/totp/begin') {
+    if (!accountLimiter.take(ip(req))) return json(res,429,{error:'操作过于频繁，请稍后再试'});
     const b=await body(req);
-    if(!verifyPassword(b.password||'',admin().passwordHash))return json(res,401,{error:'当前密码不正确'});
+    if(!(await verifyPasswordAsync(b.password||'',admin().passwordHash)))return json(res,401,{error:'当前密码不正确'});
     const secret=newTotpSecret();
     admin().pendingTotp={secret,startedAt:new Date().toISOString()};store.save();
     const uri=otpUri(secret);
     return json(res,200,{secret,uri,qr:qrRows(uri)});
   }
   if (req.method === 'POST' && rel === '/account/totp/enable') {
+    if (!accountLimiter.take(ip(req))) return json(res,429,{error:'操作过于频繁，请稍后再试'});
     const b=await body(req),pending=admin().pendingTotp;
     if(!pending?.secret)return json(res,409,{error:'请先重新生成二维码'});
-    if(!verifyTotp(pending.secret,b.code||'')){store.audit('account.totp_failed',ip(req));return json(res,401,{error:'验证码不正确，请确认手机时间已同步'});}
+    const step=verifyTotpStep(pending.secret,b.code||'');
+    if(step===null){store.audit('account.totp_failed',ip(req));return json(res,401,{error:'验证码不正确，请确认手机时间已同步'});}
     const recovery=Array.from({length:8},()=>randomToken(9));
-    admin().totpSecret=pending.secret;admin().recoveryDigests=recovery.map(v=>tokenDigest(v,key));
+    admin().totpSecret=pending.secret;admin().lastTotpStep=step;admin().recoveryDigests=recovery.map(v=>tokenDigest(v,key));
     delete admin().pendingTotp;
+    for(const sid of Object.keys(sessions))if(sid!==session.sid)delete sessions[sid];
     store.audit('account.totp_enabled',ip(req));store.save();
     return json(res,200,{ok:true,recovery});
   }
   if (req.method === 'POST' && rel === '/account/totp/disable') {
+    if (!accountLimiter.take(ip(req))) return json(res,429,{error:'操作过于频繁，请稍后再试'});
     const b=await body(req);
     if(!admin().totpSecret)return json(res,409,{error:'两步验证尚未开启'});
-    if(!verifyPassword(b.password||'',admin().passwordHash))return json(res,401,{error:'当前密码不正确'});
-    if(!verifyTotp(admin().totpSecret,b.code||''))return json(res,401,{error:'验证码不正确'});
-    admin().totpSecret=null;admin().recoveryDigests=[];delete admin().pendingTotp;
+    if(!(await verifyPasswordAsync(b.password||'',admin().passwordHash)))return json(res,401,{error:'当前密码不正确'});
+    if(verifyTotpStep(admin().totpSecret,b.code||'',Date.now(),admin().lastTotpStep??null)===null)return json(res,401,{error:'验证码不正确'});
+    admin().totpSecret=null;admin().lastTotpStep=null;admin().recoveryDigests=[];delete admin().pendingTotp;
     store.audit('account.totp_disabled',ip(req));store.save();
     return json(res,200,{ok:true});
   }
@@ -281,14 +325,14 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
       if(b.upstreams!==undefined||b.upstream!==undefined||b.allowPrivate!==undefined){r.allowPrivate=b.allowPrivate===undefined?r.allowPrivate:b.allowPrivate===true;r.upstreams=await validateUpstreamList(b.upstreams||b.upstream||routeUpstreams(r),r.allowPrivate);delete r.upstream;}r.updatedAt=new Date().toISOString();store.audit(switchedKey===null?'route.updated':'route.access_mode_changed',ip(req),r.alias);(localAgent.reconcile(),agentApi.invalidate());return json(res,200,{route:publicRoute(r),...(switchedKey===null?{}:clientCredentials(r,switchedKey))});}
     if(req.method==='DELETE'){store.data.routes=store.data.routes.filter(x=>x!==r);removeRouteDeployments(store.data,r.id);metrics.drop(r.id);dropRouteRuntime(r.id);store.audit('route.deleted',ip(req),r.alias);(localAgent.reconcile(),agentApi.invalidate());return json(res,200,{ok:true});}
   }
-  const credentials=rel.match(/^\/routes\/([^/]+)\/credentials$/);if(credentials&&req.method==='GET'){const r=store.data.routes.find(x=>x.id===credentials[1]);if(!r)return json(res,404,{error:'not found'});store.audit('route.credentials_viewed',ip(req),r.alias);return json(res,200,{...savedCredentials(r),publicBaseUrl:routeBaseUrl(r)});}
+  const credentials=rel.match(/^\/routes\/([^/]+)\/credentials$/);if(credentials&&req.method==='GET'){const r=store.data.routes.find(x=>x.id===credentials[1]);if(!r)return json(res,404,{error:'not found'});store.audit('route.credentials_viewed',ip(req),r.alias);const cred=savedCredentials(r),endpoints=routeEndpoints(r),clientPath=cred.clientPath||`/${r.alias}/`;return json(res,200,{...cred,publicBaseUrl:routeBaseUrl(r),endpoints:endpoints.map(ep=>({...ep,clientUrl:`${ep.baseUrl.replace(/\/$/,'')}${clientPath}`}))});}
   const rot=rel.match(/^\/routes\/([^/]+)\/rotate-key$/);if(rot&&req.method==='POST'){const r=store.data.routes.find(x=>x.id===rot[1]);if(!r)return json(res,404,{error:'not found'});if(r.accessMode==='alias_only')return json(res,409,{error:'this node does not use an access key'});const b=await body(req),accessKey=connectionKey(b.accessKey),routeAuthKey=r.authVersion===ROUTE_AUTH_VERSION&&isRouteAuthKey(r.routeAuthKey)?r.routeAuthKey:newRouteAuthKey();r.authVersion=ROUTE_AUTH_VERSION;r.routeAuthKey=routeAuthKey;r.keyDigest=routeTokenDigest(accessKey,routeAuthKey);r.accessKey=accessKey;delete r.authMigrationRequired;r.updatedAt=new Date().toISOString();store.audit('route.key_rotated',ip(req),r.alias);(localAgent.reconcile(),agentApi.invalidate());return json(res,200,credentialsFor(r,accessKey));}
-  const chans=rel.match(/^\/routes\/([^/]+)\/channels$/);if(chans){const r=store.data.routes.find(x=>x.id===chans[1]);if(!r)return json(res,404,{error:'not found'});
-    if(req.method==='GET')return json(res,200,{channels:channelCredentials(r),publicBaseUrl:routeBaseUrl(r)});
-    if(req.method==='POST'){if(r.accessMode!=='key')return json(res,409,{error:'该节点未启用连接密码，无法添加分发通道；请先在编辑里开启连接密码'});const b=await body(req);r.channels=Array.isArray(r.channels)?r.channels:[];if(r.channels.length>=32)return json(res,409,{error:'一个节点最多 32 个分发通道'});const channel=newChannel(b.label,b.accessKey);r.channels.push(channel);r.updatedAt=new Date().toISOString();store.audit('route.channel_added',ip(req),`${r.alias}:${channel.label}`);(localAgent.reconcile(),agentApi.invalidate());return json(res,201,{channel:{id:channel.id,label:channel.label,clientPath:`/${r.alias}/${channel.accessKey}/`},publicBaseUrl:routeBaseUrl(r)});}}
+  const chans=rel.match(/^\/routes\/([^/]+)\/channels$/);if(chans){const r=store.data.routes.find(x=>x.id===chans[1]);if(!r)return json(res,404,{error:'not found'});const endpoints=routeEndpoints(r);
+    if(req.method==='GET')return json(res,200,{channels:channelCredentials(r).map(c=>({...c,endpoints:endpoints.map(ep=>({...ep,clientUrl:`${ep.baseUrl.replace(/\/$/,'')}${c.clientPath}`}))})),publicBaseUrl:routeBaseUrl(r),endpoints});
+    if(req.method==='POST'){if(r.accessMode!=='key')return json(res,409,{error:'该节点未启用连接密码，无法添加分发通道；请先在编辑里开启连接密码'});const b=await body(req);r.channels=Array.isArray(r.channels)?r.channels:[];if(r.channels.length>=32)return json(res,409,{error:'一个节点最多 32 个分发通道'});const channel=newChannel(b.label,b.accessKey);r.channels.push(channel);r.updatedAt=new Date().toISOString();store.audit('route.channel_added',ip(req),`${r.alias}:${channel.label}`);(localAgent.reconcile(),agentApi.invalidate());return json(res,201,{channel:{id:channel.id,label:channel.label,clientPath:`/${r.alias}/${channel.accessKey}/`},publicBaseUrl:routeBaseUrl(r),endpoints});}}
   const chOne=rel.match(/^\/routes\/([^/]+)\/channels\/([^/]+)$/);if(chOne){const r=store.data.routes.find(x=>x.id===chOne[1]);if(!r)return json(res,404,{error:'not found'});const cid=chOne[2];if(cid==='default')return json(res,409,{error:'默认通道不能在此删除/改名，请用列表中的“密码”按钮'});r.channels=Array.isArray(r.channels)?r.channels:[];const channel=r.channels.find(c=>c.id===cid);if(!channel)return json(res,404,{error:'通道不存在'});
     if(req.method==='DELETE'){r.channels=r.channels.filter(c=>c.id!==cid);r.updatedAt=new Date().toISOString();store.audit('route.channel_removed',ip(req),`${r.alias}:${channel.label}`);(localAgent.reconcile(),agentApi.invalidate());return json(res,200,{ok:true});}
-    if(req.method==='PATCH'){const b=await body(req);channel.label=String(b.label||'').slice(0,40);r.updatedAt=new Date().toISOString();(localAgent.reconcile(),agentApi.invalidate());return json(res,200,{ok:true,label:channel.label});}}
+    if(req.method==='PATCH'){const b=await body(req);channel.label=String(b.label||'').slice(0,40);r.updatedAt=new Date().toISOString();store.audit('route.channel_updated',ip(req),`${r.alias}:${channel.label}`);(localAgent.reconcile(),agentApi.invalidate());return json(res,200,{ok:true,label:channel.label});}}
   const reminder=rel.match(/^\/routes\/([^/]+)\/reminder-complete$/);if(reminder&&req.method==='POST'){const r=store.data.routes.find(x=>x.id===reminder[1]);if(!r)return json(res,404,{error:'not found'});r.reminderLastAt=new Date().toISOString();r.reminderNotifiedAt=null;store.audit('route.reminder_completed',ip(req),r.alias);return json(res,200,{ok:true,at:r.reminderLastAt});}
   const diag=rel.match(/^\/diagnostics\/([^/]+)$/);if(diag&&(req.method==='GET'||req.method==='POST')){const r=store.data.routes.find(x=>x.id===diag[1]);if(!r)return json(res,404,{error:'not found'});const result=await diagnoseRoute(r);store.audit('route.diagnosed',ip(req),r.alias);return json(res,200,result);}
   return json(res,404,{error:'not found'});
