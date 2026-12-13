@@ -59,7 +59,7 @@
                 <path id="rate-fill" fill="url(#wash)" stroke="none"/>
                 <path id="rate-line" stroke-width="2" vector-effect="non-scaling-stroke" stroke="var(--plot)"/>
               </svg>
-              <span class="cross" hidden></span><i class="cursor-dot" hidden></i><span class="chart-tip" hidden></span>
+              <span class="cross" hidden></span><i class="cursor-dot" hidden></i><span class="chart-tip" hidden></span><span class="chart-note" id="rate-note">采样建立中…</span>
             </div>
             <div class="axis" id="rate-axis"></div>
           </div>
@@ -75,6 +75,7 @@
           <div id="dashboard-nodes" class="route-map"></div>
           <div class="map-footer"><span id="map-hint"></span><button class="link-btn" id="unlock-line" hidden>全部线路</button><button data-jump="agents" class="link-btn">查看机器 →</button></div>
         </article>
+        <div class="dash-pair">
         <article class="panel chart-panel">
           <div class="panel-head"><h3>每日流量</h3><span class="muted">最近 14 天 · UTC</span></div>
           <div id="traffic-insights" class="trendnums"></div>
@@ -84,7 +85,7 @@
           <div class="panel-head"><h3>全网统计</h3><small class="muted">峰值按 UTC 日重置</small></div>
           <div id="playback-quality" class="traffic-insights quality-grid">
             <div><small>节点总数</small><strong id="m-nodes"></strong></div>
-            <div><small>全网累计流量</small><strong id="m-traffic"></strong></div>
+            <div class="lead"><small>全网累计流量</small><strong id="m-traffic"></strong></div>
             <div><small>累计请求</small><strong id="m-requests"></strong></div>
             <div><small>播放请求</small><strong id="m-playback"></strong></div>
             <div><small>今日单机峰值</small><strong id="peak-rate"></strong><em id="peak-time"></em></div>
@@ -92,6 +93,7 @@
             <div><small>启播耗时 P90</small><strong id="p90-time"></strong><em id="ttfb-samples"></em></div>
           </div>
         </article>
+        </div>
         <article class="panel machine-panel"><div class="panel-head"><h3>代理机器</h3><button data-jump="agents" class="link-btn">管理</button></div><div id="dashboard-machines" class="machine-overview"></div></article>
       </section>
 
@@ -100,17 +102,17 @@
 
       <section id="agents-page" class="page hidden"><div class="section-intro"><div><p>每台机器可使用独立域名和不同的节点组合，添加后自动注册并保持心跳。</p></div><button id="add-agent" class="btn primary"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M6.7 16.8l3.8-4M17.3 16.8l-3.8-4"/></svg>添加机器</button></div><div class="agent-notice"><strong>控制面不经过播放流量。</strong>失联机器会保留；离线不影响最后一次有效代理配置，卸载后由你手动删除记录。</div><div id="agent-grid" class="node-grid agent-grid"></div></section>
 
-      <section id="traffic-page" class="page hidden"><div class="section-intro"><div><p>按节点查看请求、流量、配额、限速与播放质量。</p></div></div><article class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>节点</th><th>请求</th><th>播放请求</th><th>总流量</th><th>本月流量 / 配额</th><th>限速</th><th>启播 / 峰值 / 均速</th><th>错误</th></tr></thead><tbody id="traffic-table"></tbody></table></div></article></section>
-      <section id="access-page" class="page hidden"><div class="section-intro"><div><p>按「节点 › 分发通道 › 设备」折叠显示。预警按每个通道 30 天内的<b>不同设备数</b>判断（动态 IP 不计入），阈值在节点编辑里设置。</p></div><button id="refresh-access" class="btn ghost">刷新</button></div><div id="access-list" class="access-grid"></div></section>
+      <section id="traffic-page" class="page hidden"><div class="section-intro"><div><p>按节点查看请求、流量、配额、限速与播放质量。</p></div></div><article class="panel table-panel"><div class="table-wrap"><table class="traffic-sheet"><thead><tr><th>节点</th><th><button class="sort" data-sort="requests">请求</button></th><th><button class="sort" data-sort="playback">播放请求</button></th><th><button class="sort" data-sort="total">总流量</button></th><th><button class="sort" data-sort="month">本月流量 / 配额</button></th><th>限速</th><th><button class="sort" data-sort="ttfb">启播 / 峰值 / 均速</button></th><th><button class="sort" data-sort="errors">错误</button></th></tr></thead><tbody id="traffic-table"></tbody></table></div></article></section>
+      <section id="access-page" class="page hidden"><div class="section-intro"><div><p>按「节点 › 分发通道 › 设备」折叠显示。预警按每个通道 30 天内的<b>不同设备数</b>判断（动态 IP 不计入），阈值在节点编辑里设置。</p></div><button id="refresh-access" class="btn ghost">刷新</button></div><div class="access-tools"><label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="access-search" type="search" placeholder="搜索 IP、设备、客户端或通道" aria-label="搜索访问记录"></label><label class="switch-inline"><input id="access-suspicious" type="checkbox">仅看疑似共享</label><span id="access-count" class="muted"></span></div><div id="access-list" class="access-grid"></div></section>
 
-      <section id="diagnostics-page" class="page hidden"><div class="section-intro"><div><p>检查回源连通性、延迟、TLS 证书和请求头策略；只发起轻量探测，不拉取媒体。</p></div><div class="diagnostic-action"><select id="diag-node"></select><button id="run-diagnostic" class="btn primary">开始诊断</button></div></div><div id="diag-runtime" class="status-strip"></div><div id="diagnostic-result" class="diagnostic-grid"><article class="panel empty-state"><h3>选择节点后点「开始诊断」</h3></article></div></section>
+      <section id="diagnostics-page" class="page hidden"><div class="section-intro"><div><p>检查回源连通性、延迟、TLS 证书和请求头策略；只发起轻量探测，不拉取媒体。</p></div><div class="diagnostic-action"><select id="diag-node" aria-label="诊断节点"></select><button id="run-diagnostic" class="btn primary">开始诊断</button><button id="copy-diagnostic" class="btn ghost" disabled>复制诊断摘要</button></div></div><div id="diag-runtime" class="status-strip"></div><div id="diagnostic-result" class="diagnostic-grid"><article class="panel empty-state"><h3>选择节点后点「开始诊断」</h3></article></div></section>
 
-      <section id="audit-page" class="page hidden"><div class="section-intro"><div><p>最近 100 条管理与变更事件，敏感信息已脱敏。</p></div></div><article class="panel"><div id="audit-list" class="timeline"></div></article></section>
+      <section id="audit-page" class="page hidden"><div class="section-intro"><div><p>最近 100 条管理与变更事件，敏感信息已脱敏。</p></div></div><div class="access-tools"><div id="audit-kinds" class="preset-row audit-kinds" role="group" aria-label="事件类型"></div><label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="audit-search" type="search" placeholder="搜索事件、IP 或详情" aria-label="搜索审计事件"></label></div><article class="panel"><div id="audit-list" class="timeline"></div></article></section>
 
       <section id="notifications-page" class="page hidden"><div class="section-intro"><div><p>通过 Telegram 推送节点保号提醒；Bot Token 加密存储，不会回显。</p></div></div><div class="dashboard-grid"><article class="panel"><div class="panel-head"><h3>机器人设置</h3><span id="telegram-state" class="pill">未配置</span></div><div class="form-grid"><label>Bot Token<input id="telegram-token" type="password" placeholder="仅设置或轮换时填写"></label><label>Chat ID<input id="telegram-chat" placeholder="个人或群组 Chat ID"></label><label class="full switch-row"><span>启用定时提醒</span><input id="telegram-enabled" type="checkbox"></label></div><div class="inline-actions"><button id="save-notifications" class="btn primary">保存设置</button><button id="test-notifications" class="btn ghost">发送测试消息</button></div></article><article class="panel"><div class="panel-head"><h3>提醒规则</h3></div><p class="muted">在节点编辑器中填写保号周期。达到周期后每天最多提醒一次；完成维护后在节点卡片点击“已保号”，周期会重新计算。</p><p class="muted">通知失败不会影响代理请求，也不会把 Bot Token 写入日志。</p></article></div></section>
 
       <section id="account-page" class="page hidden"><div class="section-intro"><div><p>管理员密码、两步验证与面板图标。</p></div></div>
-        <div class="dashboard-grid">
+        <div class="account-grid">
           <article class="panel"><div class="panel-head"><h3>修改密码</h3><span id="account-user" class="pill"></span></div>
             <div class="form-grid"><label class="full">当前密码<input id="pw-current" type="password" autocomplete="current-password"></label><label class="full">新密码<input id="pw-new" type="password" autocomplete="new-password" placeholder="至少 14 位"></label><label class="full">确认新密码<input id="pw-confirm" type="password" autocomplete="new-password"></label></div>
             <div class="inline-actions"><button id="save-password" class="btn primary">更新密码</button></div>

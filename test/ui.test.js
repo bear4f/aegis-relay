@@ -91,7 +91,7 @@ test('agent cards can be renamed and reordered from the panel',()=>{const js=fs.
   assert.match(js,/JSON\.stringify\(\{name,routeIds\}\)/);
   assert.match(js,/机器名称不能为空/);
   // the name is edited in place on the card title, not in a separate labelled row
-  assert.match(js,/<h3><input class="agent-name"/);
+  assert.match(js,/<h3><label class="agent-name-wrap"[^>]*><input class="agent-name"/);
   assert.doesNotMatch(js,/<label>机器名称/);
   // reorder: drag the card by a handle, same interaction as the node table
   assert.match(js,/bindAgentDrag/);assert.match(js,/persistAgentOrder/);
@@ -206,3 +206,14 @@ test('the dashboard draws each node as a coloured line through its proxy machine
 test('every Chinese character in the panel UI is inside the single-file UI font subset',()=>{const css=fs.readFileSync(new URL('../web/fonts.css',import.meta.url),'utf8'),faces=[...css.matchAll(/font-family: 'Aegis UI';[\s\S]*?unicode-range: ([^;]+);/g)];assert.equal(faces.length,2,'regular and semibold UI faces');const ranges=faces[0][1].split(',').map(x=>x.trim().slice(2).split('-').map(h=>parseInt(h,16)));const covered=c=>ranges.some(([a,b=a])=>c>=a&&c<=b);const missing=new Set();for(const f of ['../web/index.html','../web/app.js'])for(const ch of fs.readFileSync(new URL(f,import.meta.url),'utf8')){const c=ch.codePointAt(0);if(c>=0x4E00&&c<=0x9FFF&&!covered(c))missing.add(ch)}assert.equal([...missing].join(''),'','run scripts/build-ui-font.py to add these characters');for(const w of ['400','600'])assert.ok(fs.existsSync(new URL(`../web/fonts/noto-sans-sc-ui-${w}.woff2`,import.meta.url)))});
 test('panel assets are fingerprinted by content, cached long-term only on a matching hash, and precompressed',()=>{const server=fs.readFileSync(new URL('../src/server.js',import.meta.url),'utf8');assert.match(server,/createHash\('sha256'\)/);assert.match(server,/app\.js\?v=\$\{staticAssets\.get\('\/app\.js'\)\.hash\}/);assert.doesNotMatch(server,/app\.js\?v=\$\{APP_VERSION\}/,'a web-only change keeps the version, so a version-keyed cache would go stale');assert.match(server,/u\.searchParams\.get\('v'\)===asset\.hash\?CACHE_FOREVER:'no-cache'/);assert.match(server,/brotliCompressSync/);assert.match(server,/gzipSync/);assert.match(server,/sendAsset\(req,res,ui,'no-store'\)/)});
 test('the route map prints each proxy machine once as a shared station column and counts running nodes from all machines',()=>{const js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8'),css=fs.readFileSync(new URL('../web/style.css',import.meta.url),'utf8');assert.match(js,/rm-header/);assert.match(js,/--stations/);assert.match(css,/repeat\(var\(--stations,1\),minmax\(0,1fr\)\)/);assert.match(js,/function badgeCode\(/);assert.match(js,/state\.routes\.filter\(r=>r\.enabled\)\.length\} 个运行中/);assert.doesNotMatch(css,/\.page\{[^}]*max-width:1480px/)});
+test('console polish: keyboard closes layers, units stay consistent, secondary pages filter and sort',()=>{const js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8'),css=fs.readFileSync(new URL('../web/style.css',import.meta.url),'utf8'),html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8');
+  assert.match(js,/const label=time\+' · '\+rateText\(value,true\)/,'tooltip uses the same Mbps/Gbps formatter as the reading');
+  assert.match(js,/\['#login','#login-btn'\],\['#setup','#setup-btn'\]/,'Enter submits login and setup');
+  assert.match(js,/\['#agent-modal','#import-modal','#modal'\]\.find/,'Escape closes modals before the drawer');assert.match(js,/closeDrawer\(\)\}\n?\s*else if\(!\$\('#mobile-menu'\)/);
+  assert.equal((css.match(/^\.topbar\{/gm)||[]).length,1,'one .topbar rule');assert.equal((css.match(/@media\(max-width:760px\)\{\n/g)||[]).length,1,'one multi-rule 760px block');
+  assert.match(css,/\.nav-toggle\{display:none!important/);assert.doesNotMatch(js,/\$\('#nav-toggle'\)\.click\(\)/);
+  assert.match(html,/class="dash-pair"/);assert.match(html,/class="account-grid"/);
+  assert.match(html,/data-sort="month"/);assert.match(js,/progress\.hidden=!quota/);assert.match(js,/cells\[7\]\.classList\.toggle\('bad'/);
+  assert.match(html,/id="access-suspicious"/);assert.match(html,/id="access-search"/);assert.doesNotMatch(js,/⚠ 疑似|✓ 安全/);
+  assert.match(js,/const DIAG_CONCURRENCY=2/);assert.match(html,/id="copy-diagnostic"/);
+  assert.match(js,/'login\.failed':'登录失败'/);assert.match(html,/id="audit-search"/)});

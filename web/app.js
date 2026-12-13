@@ -74,6 +74,8 @@ async function start(){
 }
 $('#setup-btn').onclick=async()=>{try{await call('/setup',{method:'POST',body:JSON.stringify({username:value('#su-user'),password:value('#su-pass'),setupToken:value('#su-token')})});$('#setup').classList.add('hidden');$('#login').classList.remove('hidden');$('#gate-msg').textContent='管理员已创建，请用密码登录；可稍后在“个人设置”开启两步验证。'}catch(e){$('#gate-msg').textContent=e.message}};
 $('#login-btn').onclick=async()=>{try{const data=await call('/login',{method:'POST',body:JSON.stringify({password:value('#password'),code:value('#code')})});state.csrf=data.csrf;await enterApp()}catch(e){$('#gate-msg').textContent=e.message}};
+// Enter submits the login and setup forms from any field, like a regular form would.
+for(const [form,btn] of [['#login','#login-btn'],['#setup','#setup-btn']])$(form).addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.matches('input')){e.preventDefault();$(btn).click()}});
 $('#logout').onclick=async()=>{try{await call('/logout',{method:'POST',body:'{}'})}finally{location.reload()}};
 
 async function refreshAll(){const [routes,dashboard]=await Promise.all([call('/routes'),call('/dashboard')]);state.routes=routes.routes;state.dashboard=dashboard;renderRoutes();renderDashboard(dashboard);renderTraffic(dashboard);fillDiagnosticNodes()}
@@ -112,6 +114,8 @@ function recordRate(value){
   if(selected===null)paintRate();
 }
 function paintRate(){
+  // A fresh session has one or two points; say so instead of leaving a chart that looks unloaded.
+  $('#rate-note').hidden=samples.length>=3;
   if(!samples.length)return;
   const end=samples.at(-1).at,peak=Math.max(...samples.map(s=>s.value));
   write($('#rate-peak'),'峰值 '+rateText(peak,true));
@@ -144,7 +148,7 @@ function inspectSample(i,inspect=true){
   cursor.style.top=y+'%';
   guide.hidden=tooltip.hidden=!inspect;
   const time=new Date(at).toTimeString().slice(0,8);
-  const label=time+' · '+value.toFixed(1)+' Mbps';
+  const label=time+' · '+rateText(value,true);
   rateBox.setAttribute('aria-valuenow',i);
   rateBox.setAttribute('aria-valuetext',label);
   if(!inspect)return;
@@ -248,7 +252,7 @@ function renderDashboard(data){
 }
 function renderMachines(machines,data){
   const host=$('#dashboard-machines');
-  if(!machines.length){write(host,'还没有代理机器');return}
+  if(!machines.length){host.innerHTML='<div class="empty-state"><p>还没有代理机器。添加一台后，这里会显示它的流量与健康状态。</p><button class="btn" data-jump="agents">添加机器</button></div>';host.querySelector('[data-jump]').onclick=()=>switchPage('agents');return}
   const labels=['累计流量','本月流量','请求 / 播放','活动连接','启播 P50','实时速率','今日峰值','平均速率'];
   if(host.children.length!==machines.length){
     host.innerHTML=machines.map(()=>`<div class="machine-tile">
@@ -561,7 +565,11 @@ document.addEventListener('keydown',e=>{
     const j={ArrowDown:(i+1)%list.length,ArrowUp:(i+list.length-1)%list.length,Home:0,End:list.length-1}[e.key];
     if(Number.isInteger(j)){e.preventDefault();list[j].focus()}
   }else if(e.key==='Escape'&&!document.querySelector('dialog[open]')){
-    if(!$('#mobile-menu').classList.contains('hidden'))closeMenu();
+    // Close the topmost layer first: modals sit above the drawer, the drawer above the page.
+    const modal=['#agent-modal','#import-modal','#modal'].find(id=>!$(id).classList.contains('hidden'));
+    if(modal){e.preventDefault();if(modal==='#agent-modal')closeAgentModal();else $(modal).classList.add('hidden')}
+    else if(!$('#node-drawer').classList.contains('hidden')){e.preventDefault();closeDrawer()}
+    else if(!$('#mobile-menu').classList.contains('hidden'))closeMenu();
     else if(state.page==='dashboard'&&mapState.locked)unlockLines();
   }
 });
@@ -623,7 +631,7 @@ $('#action-cancel').onclick=()=>$('#action-dialog').close();
 async function viewCredentials(route){try{const data=await call(`/routes/${route.id}/credentials`);if(!data.available){if(!await confirmAction('这个节点由旧版本创建，当时没有保存可恢复的连接密码。是否现在更换密码？更换后旧客户端地址会立即失效。'))return;const custom=await askConnectionKey();if(custom===null)return;const rotated=await call(`/routes/${route.id}/rotate-key`,{method:'POST',body:JSON.stringify({accessKey:custom})});showSecret(credentialText(route,rotated));return}showSecret(credentialText(route,data))}catch(e){toast(e.message,true)}}
 const ADDR_MASK='••••••••••••••••••';
 async function nodeUrl(r){const d=await call(`/routes/${r.id}/credentials`);if(!d.available)throw new Error('该节点由旧版本创建，未保存可恢复的地址，请先“更换密码”。');return String(d.publicBaseUrl||location.origin).replace(/\/$/,'')+d.clientPath}
-function statusPills(r){const pills=[`<span class="pill ${r.enabled?'on':'off'}">${r.enabled?'已启用':'已停用'}</span>`,`<span class="pill ${r.accessMode==='key'?'lock':'off'}">${r.accessMode==='key'?'密钥':'公开'}</span>`];if(r.clientProfile&&r.clientProfile.enabled)pills.push(`<span class="pill disguise">伪装${r.clientProfile.client?'：'+escapeHtml(r.clientProfile.client):''}</span>`);if(r.mediaDirect)pills.push('<span class="pill">视频直连</span>');if(r.streamRewrite&&r.streamRewrite.enabled)pills.push(`<span class="pill split">分离推流</span>`);const dn=state.dashboard&&state.dashboard.nodes&&state.dashboard.nodes.find(n=>n.id===r.id);if(dn&&dn.suspicious)pills.push(`<span class="pill danger" title="30 天内不同设备 ${dn.distinctDevices} 超过阈值（动态 IP 不计入）">⚠ 疑似被分发</span>`);return pills.concat(r.tags.map(t=>`<span class="tag">${escapeHtml(t)}</span>`)).join('')}
+function statusPills(r){const pills=[`<span class="pill ${r.enabled?'on':'off'}">${r.enabled?'已启用':'已停用'}</span>`,`<span class="pill ${r.accessMode==='key'?'lock':'off'}">${r.accessMode==='key'?'密钥':'公开'}</span>`];if(r.clientProfile&&r.clientProfile.enabled)pills.push(`<span class="pill disguise">伪装${r.clientProfile.client?'：'+escapeHtml(r.clientProfile.client):''}</span>`);if(r.mediaDirect)pills.push('<span class="pill">视频直连</span>');if(r.streamRewrite&&r.streamRewrite.enabled)pills.push(`<span class="pill split">分离推流</span>`);const dn=state.dashboard&&state.dashboard.nodes&&state.dashboard.nodes.find(n=>n.id===r.id);if(dn&&dn.suspicious)pills.push(`<span class="pill danger" title="30 天内不同设备 ${dn.distinctDevices} 超过阈值（动态 IP 不计入）">疑似被分发</span>`);return pills.concat(r.tags.map(t=>`<span class="tag">${escapeHtml(t)}</span>`)).join('')}
 const EYE_SVG='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
 function routeMatches(r,q){if(!q)return true;const hay=`${r.name} ${r.alias} ${(r.tags||[]).join(' ')}`.toLowerCase();return hay.includes(q)}
 let dragRouteId=null;
@@ -692,44 +700,102 @@ function renderRoutes(){
 }
 async function patchRoute(route,data){try{await call(`/routes/${route.id}`,{method:'PATCH',body:JSON.stringify(data)});await refreshAll()}catch(e){toast(e.message,true)}}
 
-// Route metadata changes on refresh. During streaming, only patch the metric cells.
+// Route metadata changes on refresh. During streaming, only patch the metric cells; rows are keyed by
+// node id so a header sort can reorder them without rebuilding (and without losing hover state).
 let trafficRoutes=[];
+const trafficSort={key:'',dir:-1};
+const trafficKeys={requests:m=>m.requests||0,playback:m=>m.playbackRequests||0,total:m=>m.bytesOut||0,month:m=>m.monthBytes||0,ttfb:m=>m.ttfbSamples?m.ttfbP50:Infinity,errors:m=>m.errors||0};
 function renderTraffic(data){
   const table=$('#traffic-table');
   if(trafficRoutes.length!==state.routes.length||state.routes.some((r,i)=>r!==trafficRoutes[i])){
     trafficRoutes=state.routes.slice();
-    table.innerHTML=state.routes.map(r=>`<tr>
+    table.innerHTML=state.routes.map(r=>`<tr data-id="${escapeHtml(r.id)}">
       <td><div class="cell-name">${lineBadge(r)}<div style="min-width:0"><strong>${escapeHtml(r.name)}</strong><span class="node-path">/${escapeHtml(r.alias)}/</span></div></div></td>
       <td></td><td></td><td></td>
       <td><span></span><div class="progress"><i></i></div></td>
-      <td></td><td class="perf-cell"></td><td></td></tr>`).join('');
+      <td></td><td class="perf-cell"></td><td class="err-cell"></td></tr>`).join('');
   }
-  const metrics=new Map(data.nodes.map(x=>[x.id,x]));
-  state.routes.forEach((r,i)=>{
-    const cells=table.rows[i].cells,m=metrics.get(r.id)||{},quota=m.quotaBytes||0;
+  const metrics=new Map(data.nodes.map(x=>[x.id,x])),rows=new Map([...table.rows].map(tr=>[tr.dataset.id,tr]));
+  state.routes.forEach(r=>{
+    const cells=rows.get(r.id).cells,m=metrics.get(r.id)||{},quota=m.quotaBytes||0;
     const ratio=quota?Math.min(100,(m.monthBytes||0)/quota*100):0;
     write(cells[1],Number(m.requests||0).toLocaleString());
     write(cells[2],Number(m.playbackRequests||0).toLocaleString());
     write(cells[3],bytes(m.bytesOut));
     write(cells[4].firstElementChild,bytes(m.monthBytes)+' / '+(quota?bytes(quota):'不限额'));
-    const meter=cells[4].querySelector('i');
+    // An unlimited node has nothing to fill, so it shows no empty track.
+    const progress=cells[4].querySelector('.progress'),meter=progress.firstElementChild;
+    progress.hidden=!quota;
     meter.className=ratio>85?'danger':ratio>50?'warn':'';
     meter.style.width=ratio+'%';
     write(cells[5],m.speedLimitMbps?m.speedLimitMbps+' Mbps':'不限速');
     const measured=Boolean(m.ttfbSamples||m.peakMbps);
     cells[6].classList.toggle('muted',!measured);
     write(cells[6],measured?`${msText(m.ttfbP50)} / ${rateText(m.peakMbps)} / ${rateText(m.avgMbps)}`:'—');
-    write(cells[7],m.errors||0);
+    write(cells[7],Number(m.errors||0).toLocaleString());
+    cells[7].classList.toggle('bad',(m.errors||0)>0);
   });
+  const order=trafficSort.key?state.routes.slice().sort((a,b)=>{const f=trafficKeys[trafficSort.key],x=f(metrics.get(a.id)||{}),y=f(metrics.get(b.id)||{});return x===y?0:(x<y?-1:1)*-trafficSort.dir}):state.routes;
+  if(order.some((r,i)=>table.rows[i].dataset.id!==r.id))for(const r of order)table.append(rows.get(r.id));
 }
+// Header click: largest first, then smallest first, then back to the configured order.
+$$('.traffic-sheet .sort').forEach(btn=>btn.onclick=()=>{
+  const key=btn.dataset.sort;
+  if(trafficSort.key!==key){trafficSort.key=key;trafficSort.dir=key==='ttfb'?1:-1}
+  else if(trafficSort.dir===(key==='ttfb'?1:-1))trafficSort.dir*=-1;
+  else trafficSort.key='';
+  $$('.traffic-sheet .sort').forEach(b=>{const on=b.dataset.sort===trafficSort.key;b.classList.toggle('on',on);b.dataset.dir=on?(trafficSort.dir<0?'desc':'asc'):'';b.closest('th').setAttribute('aria-sort',on?(trafficSort.dir<0?'descending':'ascending'):'none')});
+  if(state.dashboard)renderTraffic(state.dashboard);
+});
 
-function fillDiagnosticNodes(){const select=$('#diag-node'),current=select.value;select.innerHTML=state.routes.map(r=>`<option value="${r.id}">${escapeHtml(r.name)}</option>`).join('');if(state.routes.some(r=>r.id===current))select.value=current}
+function fillDiagnosticNodes(){const select=$('#diag-node'),current=select.value;select.innerHTML=state.routes.map(r=>`<option value="${r.id}">${escapeHtml(r.name)}</option>`).join('')+(state.routes.length>1?`<option value="__all">全部节点（${state.routes.length} 个）</option>`:'');if(current==='__all'&&state.routes.length>1)select.value=current;if(state.routes.some(r=>r.id===current))select.value=current}
 async function loadRuntime(){const d=await call('/diagnostics');$('#diag-runtime').innerHTML=d.nodes.flatMap(n=>n.upstreams.map((u,i)=>`<span class="pill ${u.circuitOpen||u.lastError?'warn':'on'}">${escapeHtml(n.alias)} · 线路 ${i+1} · ${u.circuitOpen?'熔断':u.lastError?escapeHtml(u.lastError):'就绪'}</span>`)).join('')}
 $('#refresh-access').onclick=loadAccess;
 $('#add-channel').onclick=async()=>{if(!state.editing)return toast('请先保存节点，再添加分发通道',true);const route=state.routes.find(r=>r.id===state.editing);if(!route)return;try{await call(`/routes/${route.id}/channels`,{method:'POST',body:JSON.stringify({label:value('#channel-label').trim()})});setValue('#channel-label','');await renderChannels(route);toast('分发通道已添加')}catch(e){toast(e.message,true)}};
-$('#run-diagnostic').onclick=async()=>{const id=value('#diag-node');if(!id)return toast('请先创建节点',true);$('#diagnostic-result').innerHTML='<article class="panel empty-state"><h3>正在探测回源…</h3></article>';try{const d=await call(`/diagnostics/${id}`);const section=(title,list)=>`<article class="panel diag-card"><span class="eyebrow">${title}</span><h3>${escapeHtml(d.node.name)}</h3>${(list||[]).map(x=>{const lat=Number(x.latencyMs),lcls=!x.online?'bad':lat<300?'good':lat<800?'warn':'bad';return`<div class="diag-line"><span>连接状态</span><b class="${x.online?'good':'bad'}">${x.online?'在线':'失败'}</b></div><div class="diag-line"><span>HTTP 状态</span><b>${x.status||'—'}</b></div><div class="diag-line"><span>响应延迟</span><b class="${lcls}">${isFinite(lat)?lat+' ms':x.latencyMs}</b></div><div class="diag-line"><span>Emby 版本</span><b>${escapeHtml(x.embyVersion||'—')}</b></div>${x.tls?`<div class="diag-line"><span>TLS</span><b class="${x.tls.authorized?'good':'warn'}">${x.tls.authorized?'有效':'未验证'}</b></div><div class="diag-line"><span>证书到期</span><b>${escapeHtml(x.tls.validTo||'—')}</b></div>`:''}${x.error?`<div class="diag-line"><span>错误</span><b class="bad">${escapeHtml(x.error)}</b></div>`:''}`}).join('')}</article>`;$('#diagnostic-result').innerHTML=section('主回源',d.main)+(d.stream?section('推流域名',d.stream):'')+`<article class="panel diag-card"><span class="eyebrow">请求头</span><h3>请求头策略</h3>${Object.entries(d.headerPreview).map(([k,v])=>`<div class="diag-line"><span>${escapeHtml(k)}</span><b>${escapeHtml(v)}</b></div>`).join('')}</article>`;await loadRuntime()}catch(e){toast(e.message,true)}};
+// Diagnostics: one node gives the full cards; 「全部节点」 probes every node two at a time (each probe is
+// a light /System/Info/Public request per upstream) and fills a summary table as results arrive.
+const DIAG_CONCURRENCY=2;let diagSummary='';
+const latClass=(online,lat)=>!online?'bad':lat<300?'good':lat<800?'warn':'bad';
+const latBar=(online,lat)=>isFinite(lat)&&online?`<i class="lat-bar"><i style="width:${Math.max(4,Math.min(100,lat/15)).toFixed(0)}%"></i></i>`:'';
+function diagText(d){const line=(label,x)=>`${label} ${x.online?'在线':'失败'} · HTTP ${x.status||'—'} · ${isFinite(Number(x.latencyMs))?x.latencyMs+' ms':'—'}${x.tls?` · TLS ${x.tls.authorized?'有效':'未验证'}${x.tls.validTo?'（到期 '+x.tls.validTo+'）':''}`:''}${x.error?' · '+x.error:''}`;return[`■ ${d.node.name} /${d.node.alias||''}/`,...(d.main||[]).map((x,i)=>line(`  主回源 ${i+1}:`,x)),...(d.stream||[]).map((x,i)=>line(`  推流域名 ${i+1}:`,x))].join('\n')}
+function diagCards(d){const section=(title,list)=>`<article class="panel diag-card"><span class="eyebrow">${title}</span><h3>${escapeHtml(d.node.name)}</h3>${(list||[]).map(x=>{const lat=Number(x.latencyMs);return`<div class="diag-line"><span>连接状态</span><b class="${x.online?'good':'bad'}">${x.online?'在线':'失败'}</b></div><div class="diag-line"><span>HTTP 状态</span><b>${x.status||'—'}</b></div><div class="diag-line"><span>响应延迟</span><b class="${latClass(x.online,lat)} lat">${latBar(x.online,lat)}${isFinite(lat)?lat+' ms':escapeHtml(String(x.latencyMs))}</b></div><div class="diag-line"><span>Emby 版本</span><b>${escapeHtml(x.embyVersion||'—')}</b></div>${x.tls?`<div class="diag-line"><span>TLS</span><b class="${x.tls.authorized?'good':'warn'}">${x.tls.authorized?'有效':'未验证'}</b></div><div class="diag-line"><span>证书到期</span><b>${escapeHtml(x.tls.validTo||'—')}</b></div>`:''}${x.error?`<div class="diag-line"><span>错误</span><b class="bad">${escapeHtml(x.error)}</b></div>`:''}`}).join('')}</article>`;return section('主回源',d.main)+(d.stream?.length?section('推流域名',d.stream):'')+`<article class="panel diag-card"><span class="eyebrow">请求头</span><h3>请求头策略</h3>${Object.entries(d.headerPreview||{}).map(([k,v])=>`<div class="diag-line"><span>${escapeHtml(k)}</span><b>${escapeHtml(v)}</b></div>`).join('')}</article>`}
+function diagRow(d){const list=[...(d.main||[]),...(d.stream||[])],ok=list.filter(x=>x.online),lats=ok.map(x=>Number(x.latencyMs)).filter(isFinite),best=lats.length?Math.min(...lats):NaN,tls=list.find(x=>x.tls),err=list.find(x=>x.error);return`<td><b class="${!list.length?'':ok.length===list.length?'good':ok.length?'warn':'bad'}">${ok.length} / ${list.length} 在线</b></td><td><b class="${latClass(ok.length>0,best)} lat">${latBar(ok.length>0,best)}${isFinite(best)?best+' ms':'—'}</b></td><td>${tls?`<span class="${tls.tls.authorized?'good':'warn'}">${tls.tls.authorized?'有效':'未验证'}</span>`:'—'}</td><td class="diag-err">${err?escapeHtml(err.error):'—'}</td>`}
+$('#run-diagnostic').onclick=async()=>{const id=value('#diag-node');if(!id)return toast('请先创建节点',true);const host=$('#diagnostic-result'),btn=$('#run-diagnostic');diagSummary='';$('#copy-diagnostic').disabled=true;btn.disabled=true;
+  try{
+    if(id!=='__all'){host.innerHTML='<article class="panel empty-state"><h3>正在探测回源…</h3></article>';const d=await call(`/diagnostics/${id}`);host.innerHTML=diagCards(d);diagSummary=diagText(d)}
+    else{
+      const routes=state.routes.slice(),texts=new Array(routes.length);
+      host.innerHTML=`<article class="panel table-panel diag-all"><div class="panel-head"><h3>全部节点诊断</h3><span class="muted diag-progress">0 / ${routes.length}</span></div><div class="table-wrap"><table><thead><tr><th>节点</th><th>回源</th><th>最快延迟</th><th>TLS</th><th>问题</th></tr></thead><tbody>${routes.map(r=>`<tr data-id="${escapeHtml(r.id)}"><td><div class="cell-name">${lineBadge(r)}<div style="min-width:0"><strong>${escapeHtml(r.name)}</strong><span class="node-path">/${escapeHtml(r.alias)}/</span></div></div></td><td colspan="4" class="muted">排队中…</td></tr>`).join('')}</tbody></table></div></article>`;
+      let next=0,done=0;
+      const worker=async()=>{while(next<routes.length){const i=next++,r=routes[i],tr=host.querySelector(`tr[data-id="${CSS.escape(r.id)}"]`);tr.lastElementChild.textContent='探测中…';
+        try{const d=await call(`/diagnostics/${r.id}`);tr.lastElementChild.remove();tr.insertAdjacentHTML('beforeend',diagRow(d));texts[i]=diagText(d)}catch(e){tr.lastElementChild.innerHTML=`<b class="bad">${escapeHtml(e.message)}</b>`;texts[i]=`■ ${r.name}: ${e.message}`}
+        write(host.querySelector('.diag-progress'),`${++done} / ${routes.length}`)}};
+      await Promise.all(Array.from({length:Math.min(DIAG_CONCURRENCY,routes.length)},worker));
+      diagSummary=texts.filter(Boolean).join('\n\n');
+    }
+    if(diagSummary){diagSummary=`AegisRelay 诊断摘要 · ${new Date().toLocaleString()}\n\n${diagSummary}`;$('#copy-diagnostic').disabled=false}
+    await loadRuntime();
+  }catch(e){host.innerHTML='<article class="panel empty-state"><h3>诊断失败</h3></article>';toast(e.message,true)}finally{btn.disabled=false}};
+$('#copy-diagnostic').onclick=async()=>{try{await navigator.clipboard.writeText(diagSummary);toast('诊断摘要已复制')}catch(e){toast(e.message,true)}};
 
-async function loadAudit(){const d=await call('/audit');$('#audit-list').innerHTML=d.audit.map(x=>`<div class="event"><time>${new Date(x.at).toLocaleString()}</time><strong>${escapeHtml(x.action)}</strong><div><span>${escapeHtml(x.ip)}</span><br>${escapeHtml(x.detail)}</div></div>`).join('')||'<div class="empty-state"><p>暂无审计事件</p></div>'}
+// Audit events keep their stable English codes on the server; the panel names them in Chinese and groups
+// them so the list can be filtered by kind and searched (all client-side over the last 100 events).
+const AUDIT_NAMES={'login.success':'登录成功','login.failed':'登录失败','login.denied':'登录被拒绝','logout':'退出登录','setup.denied':'初始化被拒绝','admin.initialized':'创建管理员','account.password_changed':'修改密码','account.password_denied':'修改密码被拒绝','account.totp_enabled':'开启两步验证','account.totp_disabled':'关闭两步验证','account.totp_failed':'两步验证失败','account.icon_updated':'更换面板图标','account.icon_reset':'恢复默认图标','route.created':'新增节点','route.updated':'修改节点','route.deleted':'删除节点','route.access_mode_changed':'切换连接密码模式','route.key_rotated':'更换连接密码','route.credentials_viewed':'查看节点凭据','route.channel_added':'添加分发通道','route.channel_removed':'删除分发通道','route.diagnosed':'执行诊断','route.reminder_completed':'完成到期提醒','routes.imported':'批量导入节点','agent.enrollment_created':'生成机器安装指令','agent.enrolled':'代理机器注册','agent.updated':'修改代理机器','agent.deleted':'删除代理机器','agent.local_domain_requested':'切换本机代理域名','deployment.certificate_email_updated':'更新证书邮箱','notifications.updated':'更新通知设置','notifications.tested':'发送测试通知','store.schema_migrated':'数据结构升级'};
+const AUDIT_KINDS=[['all','全部'],['login','登录'],['node','节点'],['agent','机器'],['system','系统']];
+function auditKind(action){const a=String(action||'');return /^(login|logout|setup)/.test(a)||a.startsWith('account.totp')||a.startsWith('account.password')?'login':/^routes?\./.test(a)?'node':a.startsWith('agent.')?'agent':'system'}
+function auditName(action){const a=String(action||'');if(AUDIT_NAMES[a])return AUDIT_NAMES[a];const m=/^agent\.config_(.+)$/.exec(a);if(m)return({applied:'机器应用配置',failed:'机器配置失败',rejected:'机器拒绝配置'})[m[1]]||'机器配置回执';return a}
+let auditData=[],auditFilter='all';
+async function loadAudit(){const d=await call('/audit');auditData=d.audit||[];renderAudit()}
+function renderAudit(){
+  const q=$('#audit-search').value.trim().toLowerCase(),counts={all:auditData.length};
+  for(const x of auditData){const k=auditKind(x.action);counts[k]=(counts[k]||0)+1}
+  $('#audit-kinds').innerHTML=AUDIT_KINDS.map(([k,l])=>`<button type="button" class="preset-chip${auditFilter===k?' active':''}" data-kind="${k}" aria-pressed="${auditFilter===k}">${l}<span>${counts[k]||0}</span></button>`).join('');
+  $('#audit-kinds').querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{auditFilter=b.dataset.kind;renderAudit()});
+  const tag={login:'登录',node:'节点',agent:'机器',system:'系统'};
+  const list=auditData.filter(x=>(auditFilter==='all'||auditKind(x.action)===auditFilter)&&(!q||[auditName(x.action),x.action,x.ip,x.detail].some(v=>String(v||'').toLowerCase().includes(q))));
+  $('#audit-list').innerHTML=list.map(x=>{const k=auditKind(x.action),bad=/(failed|denied)$/.test(x.action);return`<div class="event${bad?' bad':''}"><time>${new Date(x.at).toLocaleString()}</time><div class="event-name"><span class="kind kind-${k}">${tag[k]}</span><strong title="${escapeHtml(x.action)}">${escapeHtml(auditName(x.action))}</strong></div><div class="event-detail">${x.ip?`<code class="ip-badge">${escapeHtml(x.ip)}</code>`:''}<span>${escapeHtml(x.detail||'')}</span></div></div>`}).join('')||`<div class="empty-state"><p>${auditData.length?'没有匹配的事件':'暂无审计事件'}</p></div>`;
+}
+$('#audit-search').oninput=renderAudit;
 // Renumber with gaps so a later single move only has to rewrite the machines that actually moved.
 async function persistAgentOrder(){
   const updates=state.agents.map((agent,i)=>({agent,order:(i+1)*10})).filter(x=>Number(x.agent.sortOrder)!==x.order);
@@ -770,7 +836,7 @@ function bindAgentDrag(card,agent){
 }
 function renderAgents(){
   const labels={online:'在线',stale:'连接延迟',offline:'失联',revoked:'已撤销'};
-  $('#agent-grid').innerHTML=state.agents.map(a=>{const change=a.domainChange,working=change&&['pending','applying'].includes(change.state),failed=change?.state==='failed',local=a.transport==='loopback',isIp=a.proxyMode==='ip',inputDomain=working||failed?(change.mode==='ip'?'':change.desiredDomain):(isIp?'':a.domain),targetLabel=change?(change.mode==='ip'?'IP 反代':change.desiredDomain||''):'',status=change?`<div class="node-test show"><span class="${failed?'bad':working?'warn':'good'}">●</span>&nbsp;${escapeHtml(change.message||'')}${targetLabel&&targetLabel!==a.domain?` · 目标 ${escapeHtml(targetLabel)}`:''}</div>`:'';const probeVer=local?state.panelVersion:(a.agentVersion||''),probeCurrent=!!state.panelVersion&&probeVer===state.panelVersion;return`<article class="node-card agent-card" data-id="${escapeHtml(a.id)}" data-status="${escapeHtml(a.status)}"><div class="node-card-head"><span class="drag-handle" title="拖动调整机器顺序" draggable="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><div style="min-width:0;flex:1"><h3><input class="agent-name" value="${escapeHtml(a.name||'')}" maxlength="80" title="直接修改名称，点「保存名称与节点」后生效"></h3><span class="node-path">${escapeHtml(a.transport==='loopback'?'本机环回':'安全轮询')}</span></div><span class="pill ${a.inSync?'on':'warn'}">${a.inSync?'配置已同步':'等待同步'}</span>${a.agentVersion&&state.panelVersion&&a.agentVersion!==state.panelVersion?`<span class="pill warn" title="该机器仍在运行旧版本代理程序">待升级 ${escapeHtml(a.agentVersion)}</span>`:''}</div><div class="tag-row"><span class="pill ${a.status==='online'?'on':'warn'}">${labels[a.status]||'失联'}</span>${local?'':`<span class="pill ${isIp?'':'info'}">${isIp?'IP 反代':'HTTPS 域名'}</span>`}<span class="pill ${working?'warn':a.applyState==='active'?'info':'warn'}">${working?(change.mode==='ip'?'正在切换 IP 反代':'正在配置域名'):a.applyState==='active'?'代理运行中':'已注册 · 等待配置'}</span></div><div class="node-meta"><div><small>当前生效域名</small><strong>${isIp?('IP 反代'+(a.domain?' · '+escapeHtml(a.domain):'')):escapeHtml(a.domain||'尚未设置')}</strong></div><div><small>已选节点</small><strong>${a.routeIds.length} 个</strong></div><div><small>探针·反代版本</small><strong>${probeVer?`v${escapeHtml(probeVer)}${state.panelVersion?` <span style="color:var(--${probeCurrent?'green':'amber'})">· ${probeCurrent?'最新':'待升级'}</span>`:''}`:'未知'}</strong></div><div><small>最近回执</small><strong>${a.lastSeen?new Date(a.lastSeen).toLocaleString():'尚未连接'}</strong></div></div><div class="agent-editor"><label>代理域名<div class="agent-domain-row"><input class="agent-domain" value="${escapeHtml(inputDomain||'')}" placeholder="${local?'emby.example.com':'留空＝用本机 IP 反代'}" ${working?'disabled':''}><button type="button" class="btn ghost switch-domain" ${working?'disabled':''}>切换代理域名</button></div><small>${local?'只有点「切换代理域名」才会改域名：自动配置 Nginx、申请证书并停用旧代理域名，必须与面板域名不同。本机只做面板管理、不承担反代时留空即可，不用点这个按钮。':'只有点「切换代理域名」才会改域名：填写域名自动申请证书走 HTTPS；留空则以本机公网 IP 明文 HTTP 反代。'}</small></label><details class="agent-routes"><summary>部署节点<span class="routes-count">已选 ${a.routeIds.length} / ${state.routes.length}</span></summary>${state.routes.length?`<div class="route-tools"><button type="button" class="route-bulk route-all">全选</button><button type="button" class="route-bulk route-none">全不选</button>${state.routes.length>8?'<input class="agent-route-search" placeholder="搜索节点">':''}</div>`:''}<div class="agent-route-list">${state.routes.map(r=>`<label class="${a.routeIds.includes(r.id)?'checked':''}" data-search="${escapeHtml((r.name+' '+r.alias).toLowerCase())}"><input type="checkbox" data-route-id="${r.id}" ${a.routeIds.includes(r.id)?'checked':''}><span><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/</small></span></label>`).join('')||'<small>请先创建 Emby 节点</small>'}</div></details><div class="node-actions"><button class="btn primary save-agent">保存名称与节点</button>${a.canDelete?'<button class="btn ghost danger delete-agent">从面板删除</button>':''}</div></div>${status||a.error?status||`<div class="node-test show"><span class="bad">●</span>&nbsp;${escapeHtml(a.error)}</div>`:''}${a.agentVersion&&state.panelVersion&&a.agentVersion!==state.panelVersion?`<div class="node-test show"><span class="warn">●</span>&nbsp;代理程序 ${escapeHtml(a.agentVersion)} 落后于面板 ${escapeHtml(state.panelVersion)}，在该机器执行：<code>sudo aegis-relay-agent update</code></div>`:''}</article>`}).join('')||'<article class="panel empty-state"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M6.7 16.8l3.8-4M17.3 16.8l-3.8-4"/></svg><h3>添加第一台代理机器</h3><p>生成一次性安装指令，机器注册后会自动出现。</p><button class="btn primary open-agent">添加机器</button></article>';
+  $('#agent-grid').innerHTML=state.agents.map(a=>{const change=a.domainChange,working=change&&['pending','applying'].includes(change.state),failed=change?.state==='failed',local=a.transport==='loopback',isIp=a.proxyMode==='ip',inputDomain=working||failed?(change.mode==='ip'?'':change.desiredDomain):(isIp?'':a.domain),targetLabel=change?(change.mode==='ip'?'IP 反代':change.desiredDomain||''):'',status=change?`<div class="node-test show"><span class="${failed?'bad':working?'warn':'good'}">●</span>&nbsp;${escapeHtml(change.message||'')}${targetLabel&&targetLabel!==a.domain?` · 目标 ${escapeHtml(targetLabel)}`:''}</div>`:'';const probeVer=local?state.panelVersion:(a.agentVersion||''),probeCurrent=!!state.panelVersion&&probeVer===state.panelVersion;return`<article class="node-card agent-card" data-id="${escapeHtml(a.id)}" data-status="${escapeHtml(a.status)}"><div class="node-card-head"><span class="drag-handle" title="拖动调整机器顺序" draggable="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><div style="min-width:0;flex:1"><h3><label class="agent-name-wrap" title="直接修改名称，点「保存名称与节点」后生效"><input class="agent-name" value="${escapeHtml(a.name||'')}" maxlength="80" aria-label="机器名称"><svg class="edit-hint" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></label></h3><span class="node-path">${escapeHtml(a.transport==='loopback'?'本机环回':'安全轮询')}</span></div></div><div class="tag-row"><span class="pill ${a.status==='online'?'on':'warn'}">${labels[a.status]||'失联'}</span><span class="pill ${working||!a.inSync||a.applyState!=='active'?'warn':'info'}" title="${a.applyState==='active'?'代理运行中':'已注册，等待首次配置'}">${working?(change.mode==='ip'?'正在切换 IP 反代':'正在配置域名'):!a.inSync?'等待同步':a.applyState!=='active'?'等待配置':'配置已同步'}</span><span class="pill">${local?'面板本机':isIp?'IP 反代':'HTTPS 域名'}</span></div><div class="node-meta"><div><small>当前生效域名</small><strong>${isIp?('IP 反代'+(a.domain?' · '+escapeHtml(a.domain):'')):escapeHtml(a.domain||'尚未设置')}</strong></div><div><small>已选节点</small><strong>${a.routeIds.length} 个</strong></div><div><small>探针·反代版本</small><strong>${probeVer?`v${escapeHtml(probeVer)}${state.panelVersion?` <span style="color:var(--${probeCurrent?'green':'amber'})">· ${probeCurrent?'最新':'待升级'}</span>`:''}`:'未知'}</strong></div><div><small>最近回执</small><strong>${a.lastSeen?new Date(a.lastSeen).toLocaleString():'尚未连接'}</strong></div></div><div class="agent-editor"><label>代理域名<div class="agent-domain-row"><input class="agent-domain" value="${escapeHtml(inputDomain||'')}" placeholder="${local?'emby.example.com':'留空＝用本机 IP 反代'}" ${working?'disabled':''}><button type="button" class="btn ghost switch-domain" ${working?'disabled':''}>切换代理域名</button></div><small title="${local?'只有点「切换代理域名」才会改域名：自动配置 Nginx、申请证书并停用旧代理域名，必须与面板域名不同。本机只做面板管理、不承担反代时留空即可，不用点这个按钮。':'只有点「切换代理域名」才会改域名：填写域名自动申请证书走 HTTPS；留空则以本机公网 IP 明文 HTTP 反代。'}">${local?'点「切换代理域名」才生效：自动配 Nginx 与证书，须与面板域名不同；不反代可留空。':'点「切换代理域名」才生效：填域名走 HTTPS，留空用本机 IP 走 HTTP。'}</small></label><details class="agent-routes"><summary>部署节点<span class="routes-count">已选 ${a.routeIds.length} / ${state.routes.length}</span></summary>${state.routes.length?`<div class="route-tools"><button type="button" class="route-bulk route-all">全选</button><button type="button" class="route-bulk route-none">全不选</button>${state.routes.length>8?'<input class="agent-route-search" placeholder="搜索节点">':''}</div>`:''}<div class="agent-route-list">${state.routes.map(r=>`<label class="${a.routeIds.includes(r.id)?'checked':''}" data-search="${escapeHtml((r.name+' '+r.alias).toLowerCase())}"><input type="checkbox" data-route-id="${r.id}" ${a.routeIds.includes(r.id)?'checked':''}><span><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/</small></span></label>`).join('')||'<small>请先创建 Emby 节点</small>'}</div></details><div class="node-actions"><button class="btn primary save-agent">保存名称与节点</button>${a.canDelete?'<button class="btn ghost danger delete-agent">从面板删除</button>':''}</div></div>${status||a.error?status||`<div class="node-test show"><span class="bad">●</span>&nbsp;${escapeHtml(a.error)}</div>`:''}${a.agentVersion&&state.panelVersion&&a.agentVersion!==state.panelVersion?`<div class="node-test show"><span class="warn">●</span>&nbsp;代理程序 ${escapeHtml(a.agentVersion)} 落后于面板 ${escapeHtml(state.panelVersion)}，在该机器执行：<code>sudo aegis-relay-agent update</code></div>`:''}</article>`}).join('')||'<article class="panel empty-state"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M6.7 16.8l3.8-4M17.3 16.8l-3.8-4"/></svg><h3>添加第一台代理机器</h3><p>生成一次性安装指令，机器注册后会自动出现。</p><button class="btn primary open-agent">添加机器</button></article>';
   $('#agent-grid').querySelectorAll('.agent-card').forEach(card=>{const agent=state.agents.find(item=>item.id===card.dataset.id);const search=card.querySelector('.agent-route-search');if(search)search.oninput=()=>{const q=search.value.trim().toLowerCase();card.querySelectorAll('.agent-route-list label').forEach(l=>{l.style.display=!q||(l.dataset.search||'').includes(q)?'':'none'})};const counter=card.querySelector('.routes-count'),syncRoutes=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.closest('label').classList.toggle('checked',b.checked));if(counter)counter.textContent=`已选 ${card.querySelectorAll('[data-route-id]:checked').length} / ${state.routes.length}`};card.querySelectorAll('[data-route-id]').forEach(box=>box.addEventListener('change',syncRoutes));const allBtn=card.querySelector('.route-all'),noneBtn=card.querySelector('.route-none');if(allBtn)allBtn.onclick=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.checked=true);syncRoutes()};if(noneBtn)noneBtn.onclick=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.checked=false);syncRoutes()};// Deploying nodes and switching the proxy domain are two unrelated operations and must stay on two
 // buttons. Sending them together made a management-only panel machine impossible to configure: its
 // proxy domain field is empty (or equals the panel domain), the server rejects that with 400/409,
@@ -871,16 +937,36 @@ async function switchPage(page){
   $('#bottom-more').classList.toggle('active',!$('#bottom-nav [data-jump].active'));
   if(page==='traffic'&&state.dashboard)renderTraffic(state.dashboard);
   window.scrollTo(0,0);
-  $$('.page').forEach(x=>x.classList.add('hidden'));$(`#${page}-page`).classList.remove('hidden');$$('[data-page]').forEach(x=>x.classList.toggle('active',x.dataset.page===page));$('#page-title').textContent=titles[page];$('#breadcrumb').textContent=`控制台 / ${titles[page]}`;const canAdd=page==='dashboard';$('#global-add').style.display=canAdd?'':'none';$('#global-add').innerHTML=page==='agents'?'<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>添加机器':'<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>新增节点';$('#global-add').onclick=page==='agents'?openAgentModal:()=>openDrawer();closeMenu();if(page==='audit')await loadAudit();if(page==='agents')await loadAgents();if(page==='deployment')await loadDeployment();if(page==='notifications')await loadNotifications();if(page==='account')await loadAccount();if(page==='diagnostics')await loadRuntime();if(page==='access')await loadAccess()}
-async function loadAccess(){const host=$('#access-list');host.innerHTML='<article class="panel empty-state"><h3>正在汇总访问记录…</h3></article>';try{const d=await call('/access');const nodes=(d.nodes||[]).filter(n=>state.routes.some(r=>r.id===n.id));if(!nodes.length){host.innerHTML='<article class="panel empty-state"><h3>暂无访问记录</h3><p>有人通过反代观看后，这里会按“节点 › 分发通道 › 设备”折叠显示。</p></article>';return}
-  const fmt=t=>t?new Date(Number(t)).toLocaleString():'—';
-  host.innerHTML=nodes.map(n=>{
+  $$('.page').forEach(x=>x.classList.add('hidden'));$(`#${page}-page`).classList.remove('hidden');$$('[data-page]').forEach(x=>x.classList.toggle('active',x.dataset.page===page));$('#page-title').textContent=titles[page];$('#breadcrumb').textContent=`控制台 / ${titles[page]}`;$('#global-add').style.display=page==='dashboard'?'':'none';closeMenu();if(page==='audit')await loadAudit();if(page==='agents')await loadAgents();if(page==='deployment')await loadDeployment();if(page==='notifications')await loadNotifications();if(page==='account')await loadAccount();if(page==='diagnostics')await loadRuntime();if(page==='access')await loadAccess()}
+// Access records are fetched once per visit; the search box and the 疑似共享 switch filter them in
+// place, opening every node and channel that still has a match.
+let accessData=[];
+async function loadAccess(){const host=$('#access-list');host.innerHTML='<article class="panel empty-state"><h3>正在汇总访问记录…</h3></article>';try{const d=await call('/access');accessData=(d.nodes||[]).filter(n=>state.routes.some(r=>r.id===n.id));renderAccess()}catch(e){accessData=[];write($('#access-count'),'');host.innerHTML=`<article class="panel empty-state"><h3>加载失败</h3><p>${escapeHtml(e.message)}</p></article>`}}
+function renderAccess(){
+  const host=$('#access-list'),q=$('#access-search').value.trim().toLowerCase(),onlyBad=$('#access-suspicious').checked;
+  if(!accessData.length){write($('#access-count'),'');host.innerHTML='<article class="panel empty-state"><h3>暂无访问记录</h3><p>有人通过反代观看后，这里会按“节点 › 分发通道 › 设备”折叠显示。</p></article>';return}
+  const fmt=t=>t?new Date(Number(t)).toLocaleString():'—',hit=(...xs)=>!q||xs.some(x=>String(x||'').toLowerCase().includes(q));
+  let shownNodes=0,shownViewers=0;
+  const html=accessData.map(n=>{
+    if(onlyBad&&!n.suspicious)return'';
+    const nodeHit=hit(n.name,n.alias);
     const channels=(n.channels||[]).map(c=>{
-      const rows=(c.viewers||[]).map(v=>`<tr><td><code>${escapeHtml(v.ip)}</code></td><td>${escapeHtml(v.deviceName||v.client||'—')}${v.client&&v.deviceName?`<br><small class="muted">${escapeHtml(v.client)}</small>`:''}</td><td><small class="muted">${escapeHtml((v.ua||'').slice(0,50))}</small></td><td>${escapeHtml(v.machine||'—')}</td><td>${v.hits||0}</td><td>${fmt(v.lastSeen)}</td></tr>`).join('');
-      return `<details class="chan-detail ${c.suspicious?'suspicious':''}"><summary><span class="chan-name">${escapeHtml(c.label)}</span><span class="pill ${c.suspicious?'warn':'info'}">设备 ${c.distinctDevices}</span><span class="pill off" title="动态 IP 仅供参考">IP ${c.distinctIps}</span>${c.suspicious?'<span class="pill danger">⚠ 疑似转分发</span>':''}</summary>${rows?`<div class="table-wrap"><table><thead><tr><th>IP</th><th>设备 / 客户端</th><th>UA</th><th>机器</th><th>请求</th><th>最近访问</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="muted">该通道暂无观看记录。</p>'}</details>`;
+      if(onlyBad&&!c.suspicious)return'';
+      const chanHit=nodeHit||hit(c.label),viewers=(c.viewers||[]).filter(v=>chanHit||hit(v.ip,v.deviceName,v.client,v.ua,v.machine));
+      if(q&&!chanHit&&!viewers.length)return'';
+      shownViewers+=viewers.length;
+      const rows=viewers.map(v=>`<tr><td><code class="ip-badge">${escapeHtml(v.ip)}</code></td><td>${escapeHtml(v.deviceName||v.client||'—')}${v.client&&v.deviceName?`<br><small class="muted">${escapeHtml(v.client)}</small>`:''}</td><td><small class="muted">${escapeHtml((v.ua||'').slice(0,50))}</small></td><td>${escapeHtml(v.machine||'—')}</td><td>${v.hits||0}</td><td>${fmt(v.lastSeen)}</td></tr>`).join('');
+      return `<details class="chan-detail ${c.suspicious?'suspicious':''}"${q?' open':''}><summary><span class="chan-name">${escapeHtml(c.label)}</span><span class="pill ${c.suspicious?'warn':'info'}">设备 ${c.distinctDevices}</span><span class="pill off" title="动态 IP 仅供参考">IP ${c.distinctIps}</span>${c.suspicious?'<span class="pill danger">疑似转分发</span>':''}</summary>${rows?`<div class="table-wrap"><table><thead><tr><th>IP</th><th>设备 / 客户端</th><th>UA</th><th>机器</th><th>请求</th><th>最近访问</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="muted">该通道暂无观看记录。</p>'}</details>`;
     }).join('');
-    return `<details class="panel access-node ${n.suspicious?'suspicious':''}"><summary class="access-node-head"><span class="access-node-name">${escapeHtml(n.name)} <small class="muted">/${escapeHtml(n.alias)}/</small></span><span class="node-status ${n.suspicious?'bad':'ok'}">${n.suspicious?'⚠ 疑似多人共享':'✓ 安全'}</span><span class="pill off">通道 ${(n.channels||[]).length}</span><span class="pill off">设备合计 ${n.distinctDevices}</span></summary><div class="access-node-body">${channels||'<p class="muted">暂无访问记录。</p>'}</div></details>`;
-  }).join('')}catch(e){host.innerHTML=`<article class="panel empty-state"><h3>加载失败</h3><p>${escapeHtml(e.message)}</p></article>`}}
+    if((q||onlyBad)&&!channels)return'';
+    shownNodes++;
+    return `<details class="panel access-node ${n.suspicious?'suspicious':''}"${q||onlyBad?' open':''}><summary class="access-node-head"><span class="access-node-name">${escapeHtml(n.name)} <small class="muted">/${escapeHtml(n.alias)}/</small></span><span class="pill ${n.suspicious?'warn':'on'}">${n.suspicious?'疑似多人共享':'正常'}</span><span class="pill off">通道 ${(n.channels||[]).length}</span><span class="pill off">设备合计 ${n.distinctDevices}</span></summary><div class="access-node-body">${channels||'<p class="muted">暂无访问记录。</p>'}</div></details>`;
+  }).join('');
+  const filtered=q||onlyBad;
+  write($('#access-count'),filtered?`匹配 ${shownNodes} 个节点 · ${shownViewers} 台设备`:`${accessData.length} 个节点`);
+  host.innerHTML=html||`<article class="panel empty-state"><h3>${onlyBad&&!q?'没有疑似共享的节点':'没有匹配的记录'}</h3><p>${onlyBad&&!q?'各通道的设备数都在预警阈值内。':'换个关键词，或清空搜索框。'}</p></article>`;
+}
+$('#access-search').oninput=renderAccess;$('#access-suspicious').onchange=renderAccess;
 async function renderChannels(route){const section=$('#channels-section'),list=$('#channels-list'),hint=$('#channels-hint'),lbl=$('#channel-label'),add=$('#add-channel');section.style.display='';
   if(!route){list.innerHTML='';hint.textContent='保存节点后，可在此为不同用户添加分发通道。';lbl.disabled=true;add.disabled=true;return;}
   if(route.accessMode!=='key'){list.innerHTML='';hint.textContent='该节点是公开别名模式（无连接密码），无法区分多用户。请在上方“连接密码保护”开启后再来。';lbl.disabled=true;add.disabled=true;return;}
@@ -893,7 +979,7 @@ async function renderChannels(route){const section=$('#channels-section'),list=$
 function closeMenu(){$('#mobile-menu').classList.add('hidden')}
 $('#theme-toggle').onclick=toggleTheme;
 $('#nav-toggle').onclick=()=>$('#mobile-menu').classList.toggle('hidden');
-$('#bottom-more').onclick=()=>$('#nav-toggle').click();
+$('#bottom-more').onclick=()=>$('#mobile-menu').classList.toggle('hidden');
 $('#mobile-menu').onclick=e=>{if(e.target.id==='mobile-menu')closeMenu()};
 $('#nav-logout').onclick=()=>$('#logout').onclick();
 $$('[data-page]').forEach(b=>b.onclick=()=>switchPage(b.dataset.page));$$('[data-jump]').forEach(b=>b.onclick=()=>switchPage(b.dataset.jump));
