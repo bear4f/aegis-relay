@@ -192,3 +192,13 @@ test('saving node deployment on a remote machine watches until it is applied',()
   assert.match(watch[0],/!a\.inSync/);
   assert.match(watch[0],/syncWatchUntil/,'the poll must be time-bounded, not endless');
 });
+test('the panel ships its own fonts and serves only bundled font files with long-lived caching',()=>{
+  const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),css=fs.readFileSync(new URL('../web/style.css',import.meta.url),'utf8'),fonts=fs.readFileSync(new URL('../web/fonts.css',import.meta.url),'utf8'),server=fs.readFileSync(new URL('../src/server.js',import.meta.url),'utf8');
+  assert.match(html,/<link rel="stylesheet" href="fonts\.css">/);
+  // no third-party font hosts: everything is served by the panel itself
+  assert.doesNotMatch(html+fonts,/fonts\.googleapis|fonts\.gstatic|cdn\./);
+  for(const m of fonts.matchAll(/url\(fonts\/([^)]+)\)/g))assert.ok(fs.existsSync(new URL(`../web/fonts/${m[1]}`,import.meta.url)),`missing ${m[1]}`);
+  assert.match(fonts,/font-family: 'Aegis CJK'/);assert.match(css,/--font:"Aegis Sans","Aegis CJK"/);
+  assert.ok(fs.existsSync(new URL('../web/fonts/OFL.txt',import.meta.url)));
+  assert.ok(server.includes('/^[a-z0-9-]+\\.woff2$/'));assert.match(server,/immutable/);
+});
