@@ -132,6 +132,7 @@
         <label>在公开节点页显示<select id="show-home"><option value="false">不显示（更私密）</option><option value="true">显示节点名称</option></select><small>公开节点页位于当前域名的 /gateway/。</small></label>
         <label>在管理列表置顶<select id="favorite"><option value="false">不置顶</option><option value="true">置顶</option></select></label>
         <label>节点标签<input id="tags" placeholder="家庭, 4K"></label>
+        <label>视频跳转方式<select id="media-direct"><option value="false">由反代中转（默认）</option><option value="true">交给播放器直连</option></select><small>仅当上游把视频跳转到网盘或 CDN 时生效。直连可绕开本机带宽上限，但播放器必须能访问那个地址，且这部分流量不计入统计、配额和限速。</small></label>
         <label>限速 Mbps<input id="speed-limit" type="number" min="0" placeholder="0 = 不限速"></label>
         <label>月配额 GB<input id="monthly-quota" type="number" min="0" placeholder="0 = 不限额"></label>
         <label>维护提醒周期（天）<input id="reminder-days" type="number" min="0" max="365" placeholder="0 = 不提醒"></label>
