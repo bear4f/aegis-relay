@@ -5,13 +5,15 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>AegisRelay · Emby Gateway</title>
+  <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="STYLE_CSS">
   <link rel="stylesheet" href="HELP_CSS">
 </head>
 <body>
   <section id="auth" class="auth-shell">
     <div class="auth-panel">
-      <div class="brand auth-brand"><span class="brand-mark">A</span><div><strong>AegisRelay</strong><small>Emby 反代管理面板</small></div></div>
+      <div class="brand auth-brand"><span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l7.2 3v5.6c0 4.5-3 7.9-7.2 9.8-4.2-1.9-7.2-5.3-7.2-9.8V5.8z"/><path class="mark-play" d="M10 8.6v6.2l5.2-3.1z"/></svg></span><div><strong>AegisRelay</strong><small>Emby 反代管理面板</small></div></div>
       <div id="setup" class="auth-form hidden"><h2>创建管理员</h2><p>两步验证可稍后在「个人设置」中开启。</p><label>管理员名称<input id="su-user" value="admin" autocomplete="username"></label><label>强密码<input id="su-pass" type="password" autocomplete="new-password" placeholder="至少 14 位"></label><label>Setup Token<input id="su-token" type="password" autocomplete="off" placeholder="安装程序生成的一次性令牌"></label><button id="setup-btn" class="btn primary">创建管理员</button></div>
       <div id="login" class="auth-form hidden"><h2>登录</h2><p>会话 30 分钟无操作后失效。</p><label>密码<input id="password" type="password" autocomplete="current-password"></label><label>动态验证码 <small class="label-note">未开启两步验证时留空</small><input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000"></label><button id="login-btn" class="btn primary">登录</button></div>
       <p id="gate-msg" class="error"></p>
@@ -20,14 +22,18 @@
 
   <div id="app" class="app-shell hidden">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark">A</span><div><strong>AegisRelay</strong><small>Emby 反代面板</small></div></div>
+      <div class="brand"><span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l7.2 3v5.6c0 4.5-3 7.9-7.2 9.8-4.2-1.9-7.2-5.3-7.2-9.8V5.8z"/><path class="mark-play" d="M10 8.6v6.2l5.2-3.1z"/></svg></span><div><strong>AegisRelay</strong><small>Emby 反代面板</small></div></div>
       <nav>
+        <p class="nav-group">概览</p>
         <button data-page="dashboard" class="active"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>仪表盘</button>
+        <p class="nav-group">接入</p>
         <button data-page="nodes"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>节点管理</button>
         <button data-page="agents"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M6.7 16.8l3.8-4M17.3 16.8l-3.8-4"/></svg>代理机器</button>
+        <p class="nav-group">监控</p>
         <button data-page="traffic"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg>流量统计</button>
         <button data-page="access"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/></svg>访问监控</button>
         <button data-page="diagnostics"><svg viewBox="0 0 24 24"><path d="M3 12h4l2 6 4-14 2 8h6"/></svg>故障诊断</button>
+        <p class="nav-group">系统</p>
         <button data-page="audit"><svg viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>安全审计</button>
         <button data-page="notifications"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 01-3.4 0"/></svg>通知提醒</button>
         <button data-page="account"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>个人设置</button>
