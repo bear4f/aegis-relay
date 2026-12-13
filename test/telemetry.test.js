@@ -33,3 +33,16 @@ test('perf fields are sanitized and merged sample-weighted across machines',asyn
   const old=sanitizeTelemetry({nodes:[{id:'x'}],daily:{}});assert.equal(old.perf.ttfbP50,0);assert.equal(old.perf.peakMbps,0);
   assert.equal(aggregateTelemetry([t,old]).perf.peakMbps,88.8);
 });
+
+test('traffic page counters add up every machine that serves the node, not just the panel itself', async () => {
+  const { nodeCounters } = await import('../src/telemetry.js');
+  const machine = (nodes) => ({ telemetry: { nodes } });
+  const machines = [
+    machine([{ id: 'a', requests: 10, playbackRequests: 2, errors: 1, bytesIn: 5, bytesOut: 100, month: '2026-12', monthBytes: 80 }]),
+    machine([{ id: 'a', requests: 30, playbackRequests: 4, errors: 0, bytesIn: 7, bytesOut: 300, month: '2026-12', monthBytes: 200 }, { id: 'b', requests: 9 }]),
+    machine([{ id: 'a', requests: 5, bytesOut: 50, month: '2026-11', monthBytes: 50 }]),
+    { telemetry: null },
+  ];
+  assert.deepEqual(nodeCounters('a', machines, '2026-12'), { requests: 45, playbackRequests: 6, errors: 1, bytesIn: 12, bytesOut: 450, monthBytes: 280 });
+  assert.deepEqual(nodeCounters('missing', machines, '2026-12'), { requests: 0, playbackRequests: 0, errors: 0, bytesIn: 0, bytesOut: 0, monthBytes: 0 });
+});

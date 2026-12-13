@@ -92,3 +92,16 @@ export function aggregateTelemetry(items) {
     perf:mergePerf(valid.map(item=>item.perf))
   };
 }
+
+// Per-node counters for the traffic page, summed over every machine's report (the panel's own proxy is
+// one of those machines). Using only the panel's local counters left nodes served by remote agents at
+// zero. A machine's monthly bytes count only while its report is for the current UTC month.
+export function nodeCounters(nodeId, machines, month=new Date().toISOString().slice(0,7)){
+  const reports=(Array.isArray(machines)?machines:[]).flatMap(m=>(m?.telemetry?.nodes||[]).filter(x=>x?.id===nodeId));
+  const sum=field=>counter(reports.reduce((n,x)=>n+counter(x[field]),0));
+  return {
+    requests:sum('requests'),playbackRequests:sum('playbackRequests'),errors:sum('errors'),
+    bytesIn:sum('bytesIn'),bytesOut:sum('bytesOut'),
+    monthBytes:counter(reports.reduce((n,x)=>n+(!x.month||x.month===month?counter(x.monthBytes):0),0))
+  };
+}

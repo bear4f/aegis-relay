@@ -18,7 +18,7 @@ import { isRouteAuthKey, newRouteAuthKey, ROUTE_AUTH_VERSION, routeChannels, rou
 import { LocalAgent } from './local-agent.js';
 import { agentEntryUrl, deploymentId, ensureLocalDeployment, LOCAL_AGENT_ID, normalizeAgentDomain, publicAgent, removeRouteDeployments, replaceAgentDeployments, routeEntryBaseUrl } from './agent-registry.js';
 import { AgentApi, enrollmentInstallCommand, issueEnrollment, normalizeCertificateEmail } from './agent-api.js';
-import { aggregateTelemetry, mergePerf, sanitizeTelemetry, telemetryFromMetrics } from './telemetry.js';
+import { aggregateTelemetry, mergePerf, nodeCounters, sanitizeTelemetry, telemetryFromMetrics } from './telemetry.js';
 import { activeLocalDomain, baseHostname, domainRequestRole, readDomainStatus, requestDomainSwitch } from './domain-control.js';
 import { qrRows } from './qr.js';
 import { fetchPanelIcon, MAX_ICON_BYTES, normalizePanelIcon } from './panel-icon.js';
@@ -164,7 +164,7 @@ function dashboardSnapshot(){
   const {localSnapshot,machines}=machineTelemetryList();
   const combined=aggregateTelemetry(machines.map(machine=>machine.telemetry));
   const routeById=new Map(store.data.routes.map(r=>[r.id,r]));
-  const nodes=localSnapshot.nodes.map(n=>{const r=routeById.get(n.id),b=nodeChannels(machines,r||{id:n.id},false),perf=mergePerf(machines.flatMap(m=>(m.telemetry?.nodes||[]).filter(x=>x.id===n.id)));return{...n,...perf,distinctIps:b.distinctIps,distinctDevices:b.distinctDevices,accessAlertThreshold:Number(r?.accessAlertThreshold||0),suspicious:b.suspicious}});
+  const nodes=localSnapshot.nodes.map(n=>{const r=routeById.get(n.id),b=nodeChannels(machines,r||{id:n.id},false),perf=mergePerf(machines.flatMap(m=>(m.telemetry?.nodes||[]).filter(x=>x.id===n.id)));return{...n,...nodeCounters(n.id,machines),...perf,distinctIps:b.distinctIps,distinctDevices:b.distinctDevices,accessAlertThreshold:Number(r?.accessAlertThreshold||0),suspicious:b.suspicious}});
   rateHistory.record(liveRate(machines,combined.perf?.currentMbps));
   return {...localSnapshot,rateHistory:rateHistory.list(),nodes,totalRequests:combined.totalRequests,totalBytes:combined.totalBytes,monthBytes:combined.monthBytes,playbackRequests:combined.playbackRequests,errors:combined.errors,active:combined.active,daily:combined.daily,perf:combined.perf,machines,onlineMachines:machines.filter(machine=>machine.status==='online'&&machine.proxyHealthy).length};
 }
