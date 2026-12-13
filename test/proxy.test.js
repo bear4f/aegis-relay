@@ -62,11 +62,17 @@ test('media rides its own warm pool, separate from the API pool, so a seek reuse
   assert.equal(await(await fetch(`http://127.0.0.1:${port}/clean-media/Items/1/PlaybackInfo`)).text(),'control');
   assert.equal(await(await fetch(`http://127.0.0.1:${port}/clean-media/Videos/1/stream.mp4`,{headers:{range:'bytes=0-'}})).text(),'media');
   assert.equal(await(await fetch(`http://127.0.0.1:${port}/clean-media/Videos/1/stream.mp4`,{headers:{range:'bytes=1048576-'}})).text(),'media');
-  assert.equal(sockets.length,4);
-  assert.equal(sockets[0].port,sockets[1].port);           // API + PlaybackInfo share the API pool
-  assert.notEqual(sockets[1].port,sockets[2].port);        // media never inherits an API socket
-  assert.equal(sockets[2].port,sockets[3].port);           // the seek reuses the warm media socket (no slow-start replay)
-  assert.equal(sockets[2].connection,'keep-alive');assert.equal(sockets[3].connection,'keep-alive');
+  // PlaybackInfo pre-opens credential-free spare media sockets (/System/Info/Public) so the first
+  // stream request and the seek skip the TCP/TLS handshake.
+  const warm=sockets.filter(x=>x.url.endsWith('/System/Info/Public')),real=sockets.filter(x=>!warm.includes(x));
+  assert.equal(real.length,4);assert.ok(warm.length>=1&&warm.length<=3,`expected bounded warm spares, saw ${warm.length}`);
+  assert.equal(real[0].port,real[1].port);                 // API + PlaybackInfo share the API pool
+  assert.notEqual(real[1].port,real[2].port);              // media never inherits an API socket
+  const mediaPool=new Set(warm.map(x=>x.port));
+  assert.ok(mediaPool.has(real[2].port),'the first stream request rides a pre-warmed media socket');
+  assert.ok(mediaPool.has(real[3].port),'the seek reuses a warm media socket (no handshake/slow-start replay)');
+  assert.ok(!warm.some(x=>x.port===real[0].port),'warm spares never land in the API pool');
+  assert.equal(real[2].connection,'keep-alive');assert.equal(real[3].connection,'keep-alive');
   await close(relay);await close(upstream);
 });
 test('an unlimited media response forwards its first small chunk before the origin finishes',async()=>{
@@ -82,6 +88,7 @@ test('a byte-addressable media response resumes after the origin drops mid-strea
   const media=Buffer.alloc(384*1024);for(let i=0;i<media.length;i++)media[i]=i%251;
   const ranges=[];let first=true;
   const upstream=http.createServer((q,s)=>{
+    if(q.url.endsWith('/System/Info/Public'))return s.end('{}'); // warm spare probe
     ranges.push(q.headers.range||'');
     const match=/^bytes=(\d+)-(\d*)$/.exec(String(q.headers.range||'')),start=match?Number(match[1]):0,end=match&&match[2]?Number(match[2]):media.length-1;
     s.writeHead(206,{'content-type':'video/mp4','accept-ranges':'bytes','content-length':end-start+1,'content-range':`bytes ${start}-${end}/${media.length}`,etag:'"stable-media"'});
@@ -117,6 +124,7 @@ test('a stream that stalls more times than the resume budget still completes whi
 test('an origin that only trickles a few bytes per socket is bounded, not resumed forever',{timeout:15000},async()=>{
   const media=Buffer.alloc(4*1024*1024);let conns=0;
   const upstream=http.createServer((q,s)=>{
+    if(q.url.endsWith('/System/Info/Public'))return s.end('{}'); // warm spare probe
     conns++;
     const match=/^bytes=(\d+)-(\d*)$/.exec(String(q.headers.range||'')),start=match?Number(match[1]):0,end=match&&match[2]?Number(match[2]):media.length-1;
     s.writeHead(206,{'content-type':'video/mp4','accept-ranges':'bytes','content-length':end-start+1,'content-range':`bytes ${start}-${end}/${media.length}`,etag:'"stable-media"'});
@@ -417,4 +425,38 @@ test('rewrite decodes a gzip-compressed API body before rewriting stream URLs',a
   assert.equal(r.headers['content-encoding'],undefined); // re-served decoded
   assert.ok(r.body.toString().includes('https://relay.test/emu/.aegis-vod/https/vod.example.net/a.mp4'),r.body.toString());
   await close(relay);await close(upstream);
+});
+test('a single-upstream node retries a transient 503 on the same origin before any byte reaches the player',async()=>{
+  const seen=[];const upstream=http.createServer((q,s)=>{seen.push(`${q.method} ${q.url}`);if(seen.filter(x=>x.includes('/Videos/')).length===1&&q.url.includes('/Videos/')){s.writeHead(503);return s.end('busy')}s.writeHead(206,{'content-type':'video/mp4','content-range':'bytes 0-4/5','content-length':5});s.end('video')}),up=await listen(upstream),key=deriveKey('retry'.padEnd(32,'x'));
+  const store={data:{routes:[{id:'retry',alias:'retry',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${up}`],allowPrivate:true}]}};
+  const relay=http.createServer(makeProxyHandler(store,key)),port=await listen(relay);
+  try{
+    const res=await request(port,'/retry/Videos/1/stream.mp4',{headers:{range:'bytes=0-'}});
+    assert.equal(res.status,206);assert.equal(res.body.toString(),'video');
+    assert.equal(seen.filter(x=>x.includes('/Videos/')).length,2);
+  }finally{await close(relay);await close(upstream)}
+});
+test('same-origin retry is bounded and never replays a non-idempotent request',async()=>{
+  let gets=0,posts=0;const upstream=http.createServer((q,s)=>{if(q.method==='POST')posts++;else gets++;q.resume();s.writeHead(503);s.end('down')}),up=await listen(upstream),key=deriveKey('bound'.padEnd(32,'x'));
+  const store={data:{routes:[{id:'bound',alias:'bound',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${up}`],allowPrivate:true}]}};
+  const relay=http.createServer(makeProxyHandler(store,key)),port=await listen(relay);
+  try{
+    assert.equal((await request(port,'/bound/System/Info')).status,503);
+    assert.equal(gets,3,'one try plus two same-origin retries, then the 503 is surfaced');
+    assert.equal((await request(port,'/bound/Sessions/Playing',{method:'POST',body:'{}',headers:{'content-type':'application/json'}})).status,503);
+    assert.equal(posts,1);
+  }finally{await close(relay);await close(upstream)}
+});
+test('warm spare probes are credential-free and bounded',async()=>{
+  const probes=[];const upstream=http.createServer((q,s)=>{if(q.url.endsWith('/System/Info/Public'))probes.push(q.headers);s.end(q.url.includes('PlaybackInfo')?'{}':'ok')}),up=await listen(upstream),key=deriveKey('probe'.padEnd(32,'x'));
+  const store={data:{routes:[{id:'probe',alias:'probe',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${up}/emby`],allowPrivate:true}]}};
+  const relay=http.createServer(makeProxyHandler(store,key)),port=await listen(relay);
+  try{
+    for(let i=0;i<3;i++)await request(port,'/probe/Items/1/PlaybackInfo?api_key=secret',{headers:{'x-emby-token':'secret',authorization:'MediaBrowser Token="secret"',cookie:'a=b','x-forwarded-for':'203.0.113.9'}});
+    await new Promise(r=>setTimeout(r,100));
+    assert.ok(probes.length>=1&&probes.length<=2,`spares are capped, saw ${probes.length}`);
+    for(const h of probes){
+      for(const name of ['x-emby-token','x-emby-authorization','authorization','cookie','x-forwarded-for','x-real-ip'])assert.equal(h[name],undefined,`${name} must never ride a warm probe`);
+    }
+  }finally{await close(relay);await close(upstream)}
 });

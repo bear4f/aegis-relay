@@ -8,6 +8,7 @@ import dnsPromises from 'node:dns/promises';
 import { isPrivateIP } from './security.js';
 import { isRouteAuthKey, matchRouteChannel, verifyRouteToken } from './route-auth.js';
 import { ThrottleTransform } from './metrics.js';
+import { collectImage, imageCacheKey, imageCacheLifetime, serveCachedImage, sharedImageCache } from './image-cache.js';
 import { guardedLookup } from './lookup.js';
 
 const HOP = new Set(['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade']);
@@ -45,6 +46,85 @@ const tlsSessions=new Map();
 function tlsSessionKey(target){ return `${target.hostname}\0${target.port||'443'}`; }
 function rememberTlsSession(key,session){ if(!key||!session)return; tlsSessions.delete(key); tlsSessions.set(key,session); if(tlsSessions.size>TLS_SESSION_MAX)tlsSessions.delete(tlsSessions.keys().next().value); }
 export function clearTlsSessions(){ tlsSessions.clear(); }
+export function clearImageCache(){ sharedImageCache.clear(); }
+// Warm spares: keep idle, already-handshaken sockets ready in the media pool per upstream origin.
+// Without them the media pool is empty at the two moments latency matters most: pressing play
+// (browsing only ever warmed the separate API pool) and seeking (the player aborts the old request,
+// which destroys its socket). Both then paid a full TCP + TLS handshake — two extra round trips,
+// ~250ms on a cross-region line — before the first byte. A PlaybackInfo call announces an imminent
+// stream, so two spares are opened (the stream, plus the follow-up range request players make right
+// after starting, e.g. for an MP4 index stored at the end of the file); whenever a stream takes the
+// pool's last idle socket, one more is opened for the seek that follows. Spares are a tiny anonymous
+// GET of the public server-info endpoint, never carry credentials, are bounded by what is already
+// idle or in flight, back off when the upstream refuses them, and idle out with the pool's timeout.
+const WARM_TIMEOUT_MS=10_000,WARM_FAIL_BACKOFF_MS=30_000,WARM_STATE_MAX=256,WARM_MAX_SPARES=2;
+const warmState=new Map();
+function poolName(agent,options){
+  // Mirror ClientRequest's normalisation so this is the exact key the pool files the socket under.
+  return agent.getName({...options,host:options.hostname,port:options.port||(options.protocol==='https:'?443:80)});
+}
+function warmEntry(name){
+  let state=warmState.get(name);
+  if(!state){
+    state={inflight:0,failedAt:0,active:0,args:null};warmState.set(name,state);
+    // Never evict an origin that is streaming right now; its refresh would silently stop.
+    if(warmState.size>WARM_STATE_MAX)for(const [key,value] of warmState)if(!value.active&&!value.inflight&&key!==name){warmState.delete(key);break;}
+  }
+  return state;
+}
+function warmMediaSocket(options,basePath,userAgent,want=1,refresh=false){
+  const agent=options.agent;
+  if(!agent||typeof agent.getName!=='function')return 0;
+  let name;try{name=poolName(agent,options)}catch{return 0}
+  const state=warmEntry(name);
+  if(state.failedAt&&Date.now()-state.failedAt<WARM_FAIL_BACKOFF_MS)return 0;
+  const idle=agent.freeSockets?.[name]?.length||0;
+  // A refresh sends one request whatever is idle: it rides the idle spare (resetting the upstream's
+  // keep-alive timer) or, if the upstream already closed it, dials a replacement.
+  const open=refresh?(state.inflight?0:1):Math.max(0,Math.min(WARM_MAX_SPARES,want)-idle-state.inflight);
+  const headers={host:options.headers?.host||options.hostname,accept:'application/json',connection:'keep-alive'};
+  if(userAgent)headers['user-agent']=userAgent;
+  for(let i=0;i<open;i++){
+    state.inflight++;
+    let settled=false;
+    const settle=failed=>{if(settled)return;settled=true;state.inflight=Math.max(0,state.inflight-1);if(failed)state.failedAt=Date.now();};
+    const req=(options.protocol==='https:'?https:http).request({...options,method:'GET',path:`${basePath.replace(/\/+$/,'')}/System/Info/Public`,headers},res=>{
+      res.on('end',()=>settle(false));res.on('error',()=>settle(true));res.on('aborted',()=>settle(true));res.resume();
+    });
+    req.setTimeout(WARM_TIMEOUT_MS,()=>req.destroy());
+    req.on('error',()=>settle(true));req.on('close',()=>settle(false));
+    req.end();
+  }
+  return open;
+}
+// Upstreams close idle keep-alive sockets after a while (nginx 75s, many fronts far less), so a spare
+// opened at play-start is long gone when the viewer drags the progress bar twenty minutes in — and
+// that seek starts cold again. While a stream is open on an origin, one spare is refreshed every
+// WARM_REFRESH_MS. It costs one tiny request per actively streaming origin and stops by itself once
+// the last stream on that origin closes.
+const WARM_REFRESH_MS=15_000;
+let warmRefreshTimer=null;
+function refreshActiveSpares(){
+  let any=false;
+  for(const state of warmState.values()){
+    if(state.active<=0||!state.args)continue;
+    any=true;const {options,basePath,userAgent}=state.args;
+    warmMediaSocket(options,basePath,userAgent,1,true);
+  }
+  if(!any){clearInterval(warmRefreshTimer);warmRefreshTimer=null;}
+}
+function trackActiveStream(options,basePath,userAgent){
+  const agent=options.agent;
+  if(!agent||typeof agent.getName!=='function')return ()=>{};
+  let name;try{name=poolName(agent,options)}catch{return ()=>{}}
+  const state=warmEntry(name);
+  // Keep only what a warm request needs: never the viewer's credential-bearing headers.
+  state.args={options:{...options,headers:{host:options.headers?.host||options.hostname}},basePath,userAgent};
+  state.active++;
+  if(!warmRefreshTimer){warmRefreshTimer=setInterval(refreshActiveSpares,WARM_REFRESH_MS);warmRefreshTimer.unref?.();}
+  let released=false;
+  return ()=>{if(released)return;released=true;state.active=Math.max(0,state.active-1);};
+}
 // Who is using a node — for the operator to spot a relay that has been redistributed. The real client
 // IP comes from the X-Real-IP the fronting Nginx sets (the relay strips it before going upstream, so
 // the upstream never sees it); the device fields come from the Emby headers / auth line / query.
@@ -93,6 +173,11 @@ const MEDIA_RESUME_PROGRESS_BYTES=512*1024;
 // reopen sockets without limit.
 const MEDIA_RESUME_PER_MINUTE=8;
 const MEDIA_RESUME_TOTAL_CAP=48;
+// Quick re-tries of a lone upstream that answered 502/503/504 or refused/reset a connection, before
+// any byte reached the client. Kept short: a genuinely dead upstream must still fail fast.
+const SAME_UPSTREAM_RETRIES=2;
+const SAME_UPSTREAM_BACKOFF_MS=[200,600];
+const SAME_UPSTREAM_RETRY_ERRORS=new Set(['ECONNREFUSED','ECONNRESET','EPIPE','EAI_AGAIN','EHOSTUNREACH','ENETUNREACH']);
 
 const strip = headers => Object.fromEntries(Object.entries(headers).filter(([k]) => !HOP.has(k.toLowerCase()) && !['cookie2','x-forwarded-host'].includes(k.toLowerCase())));
 const safeMethod = method => method === 'GET' || method === 'HEAD';
@@ -228,6 +313,7 @@ function stateKey(route, target) { return `${route.id || route.alias}\0${target}
 export function dropRouteRuntime(routeId) {
   const prefix = `${routeId}\0`;
   for (const key of runtime.keys()) if (key.startsWith(prefix)) runtime.delete(key);
+  sharedImageCache.dropPrefix(prefix);
 }
 function stateFor(route, target) {
   const k = stateKey(route, target);
@@ -469,6 +555,9 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
     const metricDone=metrics?.begin(route,{playback,bytesIn:Number(req.headers['content-length']||0)});
     // Log the viewer (IP + device) once per identifiable request, before the client IP is stripped.
     if (metrics && (playback || hasViewerIdentity(req,incoming))) { const info=accessInfoFrom(req,incoming); if(info){ info.channelId=found.channelId||'default'; metrics.recordAccess(route,info); } }
+    // Tagged artwork is content-addressed: answer repeats from memory instead of a WAN round trip.
+    const imageKey=(continuation||vod)?null:imageCacheKey(req.method,route.id||route.alias,found.rest,incoming.search,req.headers);
+    if (imageKey) { const hit=sharedImageCache.get(imageKey); if(hit){ const sent=serveCachedImage(req,res,hit); metricDone?.(sent.status,sent.bytes,false); return; } }
     if (!configured.length) { metricDone?.(502,0,true);res.writeHead(502,{'cache-control':'no-store'}); return res.end('no upstream available'); }
     // Mirror the proven Nginx gateway: advertise the public host/scheme so the upstream builds
     // correct redirects, but strip the client IP for privacy.
@@ -497,7 +586,9 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
     // Declared stream hosts are trusted parts of the same deployment, so keep credentials flowing to
     // them just like the configured upstreams (the /.aegis-vod/ proxy target lives on one of these).
     const routeOrigins=new Set([...normalizedUpstreams(route),...streamRewriteDomains(route).flatMap(h=>[`https://${h}`,`http://${h}`])].map(value=>{try{return new URL(value).origin}catch{return''}}).filter(Boolean));
-    const attempt=(targetValue,index,freshSocket=false)=>{
+    const announcesPlayback=/\/playbackinfo\/?$/i.test(found.rest);
+    // sameRetry counts quick re-tries of the SAME upstream (see retrySame below).
+    const attempt=(targetValue,index,freshSocket=false,sameRetry=0)=>{
       if (finished || clientGone) return;
       const directTarget=(continuation&&index===0&&continuation.target)||(vod&&index===0&&vod.target)||null;
       const target=directTarget||joinTarget(targetValue,found.rest,relaySearch), base=new URL(targetValue), requestHeaders={...originalHeaders};
@@ -515,12 +606,32 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       // Pooled agents handle TLS resumption themselves. The one-shot recovery/failover sockets fall
       // back to the shared session cache so even a fresh connection skips the full handshake.
       if(secure&&!usesPool){ const sess=tlsSessions.get(tlsKey); if(sess)options.session=sess; }
+      // Warm spares only ever target a configured upstream origin (never a followed CDN redirect).
+      const warmSpare=(want=1)=>{ if(!directTarget)warmMediaSocket({...options,agent:secure?httpsMediaAgent:httpMediaAgent},base.pathname,requestHeaders["user-agent"],want); };
+      if(announcesPlayback&&sameRetry===0&&!freshSocket)warmSpare(2);
+      // A lone upstream that briefly answers 502/503/504 or refuses/resets a fresh connection (restart,
+      // overloaded front proxy) used to hand that error straight to the player, which then shows
+      // "playback failed". Before any byte is forwarded, a safe request is re-tried on the same
+      // upstream after a short backoff. When another upstream exists, failover still takes precedence.
+      const retrySame=()=>{
+        if(!canRetry||sameRetry>=SAME_UPSTREAM_RETRIES||index+1<configured.length||clientGone||res.headersSent)return false;
+        const timer=setTimeout(()=>attempt(targetValue,index,false,sameRetry+1),SAME_UPSTREAM_BACKOFF_MS[sameRetry]);
+        timer.unref?.();return true;
+      };
       // Short guard for the TCP connect only; once connected, allow a long idle window so slow
       // transcode starts and paused streams are not killed (Nginx uses proxy_read_timeout 3600s).
       const up=(target.protocol==='https:'?https:http).request(options,upRes=>{
         clearTimeout(connectTimer);
         const status=upRes.statusCode||502;
         if (canRetry && RETRY_STATUS.has(status) && index+1<configured.length) { markFailure(route,targetValue,`HTTP ${status}`); upRes.resume(); return attempt(configured[index+1],index+1); }
+        if (RETRY_STATUS.has(status) && retrySame()) { upRes.resume(); return; }
+        // This stream just took the pool's idle socket; open the next spare now so the seek that
+        // follows (players abort the old request, destroying its socket) does not start cold.
+        if (playback && usesPool && status<300 && !directTarget) {
+          warmSpare();
+          const releaseActive=trackActiveStream({...options,agent:secure?httpsMediaAgent:httpMediaAgent},base.pathname,requestHeaders['user-agent']);
+          res.once('close',releaseActive);
+        }
         if(RETRY_STATUS.has(status))markFailure(route,targetValue,`HTTP ${status}`);else markSuccess(route,targetValue); const out=cleanResponseHeaders(upRes.headers);
         if (out.location) {
           try {
@@ -546,9 +657,9 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         // intentionally one-shot so the next segment/seek cannot inherit a poisoned connection.
         // pipe upRes through any transforms, then to the client. `stages` is [source, ...transforms];
         // nothing is ever fully buffered, so the client starts receiving bytes immediately.
+        const sendHeaders=()=>{ res.writeHead(status,out);res.flushHeaders?.();if(status<400)metricDone?.firstByte?.(); };
         const deliver=(...stages)=>{
-          res.writeHead(status,out);
-          res.flushHeaders?.();
+          sendHeaders();
           const done=err=>{ if(err&&!up.destroyed)up.destroy(); finishMetric(); };
           const tail=stages[stages.length-1];
           if(speed>0){
@@ -592,7 +703,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
           resumeReq.on('error',fail);resumeReq.end();
         });
         const deliverResumable=(source,plan)=>{
-          res.writeHead(status,out);res.flushHeaders?.();
+          sendHeaders();
           // Only watchdog a byte-addressable body. During downstream backpressure pumpMedia disables
           // this timer, so a paused/slow viewer is not mistaken for a dead origin. The original leg may
           // be a warm pooled socket: give it the short probation leash until the stream ramps past the
@@ -649,6 +760,12 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         } else {
           const resumePlan=playback&&speed<=0?mediaResumePlan(req.method,status,out):null;
           if(resumePlan)deliverResumable(upRes,resumePlan);else deliver(upRes);
+          const imageTtl=imageKey?imageCacheLifetime(status,out,req.headers,relaySearch):0;
+          if(imageTtl>0){
+            // Attached after deliver(): the pipeline must already be subscribed (see deliver above).
+            const expected=out['content-length']===undefined?null:Number(out['content-length']);
+            collectImage(upRes,body=>{ if(expected===null||body.length===expected)sharedImageCache.set(imageKey,out,body,imageTtl); });
+          }
         }
       });
       activeUp=up;
@@ -693,8 +810,10 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         // the exact same thing. `usesPool` alone is not proof of reuse — a pool's first socket is new.
         const resettable=err.code==='ECONNRESET'||err.code==='EPIPE';
         const staleSocket=(( up.reusedSocket===true&&resettable )||err.reusedProbation===true)&&!freshSocket&&!finished&&canRetry&&!res.headersSent;
-        if (staleSocket) return attempt(targetValue,index,true);
-        const reason=safeUpstreamError(err);markFailure(route,targetValue,reason);
+        if (staleSocket) return attempt(targetValue,index,true,sameRetry);
+        const reason=safeUpstreamError(err);
+        if (!finished && SAME_UPSTREAM_RETRY_ERRORS.has(err.code) && retrySame()) return;
+        markFailure(route,targetValue,reason);
         if (canRetry && index+1<configured.length) return attempt(configured[index+1],index+1);
         if (!finished) { finished=true;metricDone?.(502,0,true);failResponse(res,502,`Bad Gateway\n${reason}`); }
       });
