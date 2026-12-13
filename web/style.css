@@ -184,7 +184,7 @@ label>small,.form-grid small{font-weight:400;color:var(--text-3);line-height:1.5
 .mobile-menu-panel{position:absolute;top:0;right:0;bottom:0;width:min(280px,84vw);background:var(--surface);border-left:1px solid var(--line);padding:16px 12px}
 .menu-logout{margin-top:auto;color:var(--red)!important}
 
-.page{display:flex;flex-direction:column;gap:18px;padding:4px 34px 56px;width:100%;max-width:1480px}
+.page{display:flex;flex-direction:column;gap:18px;padding:4px 34px 56px;width:100%;max-width:1880px}
 .section-intro{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .section-intro p{color:var(--text-3);font-size:13px;max-width:760px}
 .section-intro p b{color:var(--text-2);font-weight:500}
@@ -262,31 +262,35 @@ label>small,.form-grid small{font-weight:400;color:var(--text-3);line-height:1.5
 /* ---------- route map ----------
    Each node is a line in its own colour. Its stations are the proxy machines clients board at;
    the line ends at the node's Emby origin. A stopped node is drawn as a dashed, uncoloured line. */
-.route-map{display:grid;grid-template-columns:minmax(150px,210px) minmax(0,1fr) 120px;align-items:center}
-.route-map .rm-head{font-size:12.5px;color:var(--text-3);padding-bottom:8px}
-.rm-row>*{padding-top:4px;padding-bottom:4px}
-.route-map .rm-head.r{text-align:right}
-.rm-row{display:contents}
-.rm-sep{grid-column:1/-1;height:1px;background:var(--line)}
-.rm-name{display:flex;align-items:center;gap:10px;min-width:0;padding:10px 0}
+.route-map{display:flex;flex-direction:column}
+.rm-row{display:grid;grid-template-columns:minmax(150px,220px) minmax(0,1fr) minmax(110px,190px) 88px;align-items:center;column-gap:20px;padding:9px 0;border-top:1px solid var(--line)}
+.rm-row.rm-header{border-top:0;padding:0 0 8px;align-items:end}
+.rm-head{font-size:12.5px;color:var(--text-3)}
+.rm-head.r{text-align:right}
+.rm-grid{display:grid;grid-template-columns:repeat(var(--stations,1),minmax(0,1fr)) 14px;align-items:center}
+.rm-label{font-size:12px;font-weight:500;line-height:1.3;color:var(--text-2);text-align:center;padding:0 3px;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.rm-label.down{color:var(--red)}
+.rm-name{display:flex;align-items:center;gap:10px;min-width:0}
 .rm-name>div{min-width:0}
-.rm-name b{display:block;font-size:14.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rm-name small{display:block;font-size:12px;color:var(--text-3);line-height:1.3}
+.rm-name b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rm-name small{display:block;font-size:12px;color:var(--text-3);line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .line-badge{display:inline-grid;place-items:center;min-width:34px;height:22px;padding:0 7px;border-radius:11px;background:var(--lc,var(--line-2));color:#fff;font:600 11.5px/1 var(--font);letter-spacing:.04em;flex-shrink:0}
-:root[data-theme="dark"] .line-badge{color:#0e1420}
+:root[data-theme="dark"] .line-badge:not(.off){color:#0e1420}
 .line-badge.off{background:var(--inset);color:var(--text-3)}
-.rm-track{position:relative;height:58px;margin:0 22px 0 14px}
-.rm-track .rm-rail{position:absolute;left:0;right:0;top:20px;height:6px;border-radius:3px;background:var(--lc)}
-.rm-track.off .rm-rail{height:0;top:22px;background:none;border-top:3px dashed var(--line-2)}
-.rm-stop{position:absolute;top:14px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center}
-.rm-stop i{width:18px;height:18px;border-radius:50%;background:var(--surface);border:4px solid var(--lc)}
-.rm-stop.machine i{width:22px;height:22px;margin-top:-2px;border-color:var(--text)}
-.rm-stop.machine.down i{border-color:var(--line-2)}
-.rm-stop span{margin-top:4px;font-size:12px;color:var(--text-2);white-space:nowrap;max-width:150px;overflow:hidden;text-overflow:ellipsis}
-.rm-stop.end span{color:var(--text-3)}
-.rm-track.off .rm-stop i{border-color:var(--line-2)}
+.rm-track{position:relative;height:22px}
+.rm-track .rm-rail{position:absolute;left:0;right:7px;top:9px;height:4px;border-radius:2px;background:var(--lc)}
+.rm-track.off .rm-rail{height:0;top:10px;background:none;border-top:2px dashed var(--line-2)}
+.rm-track .rm-grid{position:relative;height:22px}
+.rm-cell{display:flex;justify-content:center;align-items:center;height:22px}
+.rm-cell:last-child{justify-content:flex-end}
+.rm-dot{width:14px;height:14px;border-radius:50%;background:var(--surface);border:3px solid var(--text)}
+.rm-dot.down{background:var(--red);border-color:var(--red)}
+.rm-end{width:14px;height:14px;border-radius:50%;background:var(--surface);border:3px solid var(--lc)}
+.rm-track.off .rm-end{border-color:var(--line-2)}
+.rm-origin{font-size:12.5px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rm-via{display:none}
 .rm-stat{text-align:right}
-.rm-stat b{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.rm-stat b{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
 .rm-stat small{display:block;font-size:12px;color:var(--text-3)}
 .rm-stat .playing{color:var(--green);font-weight:600}
 
@@ -512,7 +516,7 @@ td small{line-height:1.5}
 
 /* ---------- responsive ---------- */
 @media(max-width:1180px){
-  .route-map{grid-template-columns:minmax(130px,170px) minmax(0,1fr) 96px}
+  .rm-row{grid-template-columns:minmax(130px,180px) minmax(0,1fr) minmax(90px,150px) 80px;column-gap:14px}
   .metric:nth-child(3){border-left:0}
   .metric:nth-child(n+3){border-top:1px solid var(--line)}
   .metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -532,11 +536,12 @@ td small{line-height:1.5}
   .diagnostic-action select{flex:1;width:auto}
   .metric{padding:12px 14px}
   .metric strong{font-size:22px}
-  .route-map{display:block}
-  .route-map .rm-head{display:none}
-  .rm-row{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name stat" "track track"}
-  .rm-name{grid-area:name}.rm-stat{grid-area:stat}
-  .rm-track{grid-area:track;margin:0 34px 10px 14px}
+  .rm-row.rm-header{display:none}
+  .rm-row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name stat" "track track" "origin origin";row-gap:6px;padding:12px 0}
+  .rm-row:nth-child(2){border-top:0}
+  .rm-name{grid-area:name}.rm-stat{grid-area:stat}.rm-track{grid-area:track}
+  .rm-origin{grid-area:origin;text-align:right;font-size:12px;color:var(--text-3)}
+  .rm-via{display:inline}
   .topbar h1{font-size:19px}
   .page{padding:4px 16px 40px}
   .form-grid{grid-template-columns:1fr}
