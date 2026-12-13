@@ -1,5 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanAlias, deriveKey, hashPassword, newTotpSecret, randomToken, RateLimiter, requestIp, tokenDigest, verifyPassword, verifyTotp, timingEqual } from './security.js';
@@ -45,18 +47,26 @@ store.data.sessions = sessions;
 function pruneSessions(){const now=Date.now();for(const [sid,session] of Object.entries(sessions))if(!session||Number(session.expires)<now)delete sessions[sid];for(const [sid] of Object.entries(sessions).sort((a,b)=>Number(b[1].expires)-Number(a[1].expires)).slice(16))delete sessions[sid]}
 pruneSessions();
 const loginLimiter = new RateLimiter(6, 5 * 60_000);
-const ui = fs.readFileSync(path.join(ROOT, 'web', 'index.html'),'utf8').replace('APP_JS',`app.js?v=${APP_VERSION}`).replace('STYLE_CSS',`style.css?v=${APP_VERSION}`).replace('HELP_CSS',`help.css?v=${APP_VERSION}`).replaceAll('APP_VERSION',APP_VERSION);
-const appjs = fs.readFileSync(path.join(ROOT,'web','app.js'));
-const stylesheet = fs.readFileSync(path.join(ROOT,'web','style.css'));
-const helpStylesheet = fs.readFileSync(path.join(ROOT,'web','help.css'));
-// Self-hosted UI fonts (OFL). Read once at start; only exact bundled names can ever be served.
-const fontStylesheet = fs.readFileSync(path.join(ROOT,'web','fonts.css'));
-const fontFiles = new Map(fs.readdirSync(path.join(ROOT,'web','fonts')).filter(name=>/^[a-z0-9-]+\.woff2$/.test(name)).map(name=>[name,fs.readFileSync(path.join(ROOT,'web','fonts',name))]));
+// Panel assets are read once at start, fingerprinted by content and precompressed. Pages link to
+// `file?v=<hash>`, so a matching request may be cached for a year and a web-only change (same version)
+// still reaches browsers at once; any other `v` is answered with no-cache. JS/CSS/HTML shrink ~4x
+// with brotli/gzip, which on a slow cross-border link is most of the panel's load time.
+const assetHash = buf => crypto.createHash('sha256').update(buf).digest('hex').slice(0,12);
+function panelAsset(body,type){const buf=Buffer.isBuffer(body)?body:Buffer.from(body);return {body:buf,type,hash:assetHash(buf),gzip:zlib.gzipSync(buf,{level:9}),br:zlib.brotliCompressSync(buf,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:11,[zlib.constants.BROTLI_PARAM_SIZE_HINT]:buf.length}})}}
+// Only exact bundled names can ever be served; woff2 is already compressed.
+const fontFiles = new Map(fs.readdirSync(path.join(ROOT,'web','fonts')).filter(name=>/^[a-z0-9-]+\.woff2$/.test(name)).map(name=>{const body=fs.readFileSync(path.join(ROOT,'web','fonts',name));return [name,{body,hash:assetHash(body)}]}));
+const fontStylesheet = panelAsset(fs.readFileSync(path.join(ROOT,'web','fonts.css'),'utf8').replace(/url\(fonts\/([a-z0-9-]+\.woff2)\)/g,(m,name)=>fontFiles.has(name)?`url(fonts/${name}?v=${fontFiles.get(name).hash})`:m),'text/css; charset=utf-8');
+const staticAssets = new Map([['/app.js',panelAsset(fs.readFileSync(path.join(ROOT,'web','app.js')),'text/javascript; charset=utf-8')],['/style.css',panelAsset(fs.readFileSync(path.join(ROOT,'web','style.css')),'text/css; charset=utf-8')],['/help.css',panelAsset(fs.readFileSync(path.join(ROOT,'web','help.css')),'text/css; charset=utf-8')],['/fonts.css',fontStylesheet]]);
+const ui = panelAsset(fs.readFileSync(path.join(ROOT, 'web', 'index.html'),'utf8').replace('APP_JS',`app.js?v=${staticAssets.get('/app.js').hash}`).replace('STYLE_CSS',`style.css?v=${staticAssets.get('/style.css').hash}`).replace('HELP_CSS',`help.css?v=${staticAssets.get('/help.css').hash}`).replace('href="fonts.css"',`href="fonts.css?v=${fontStylesheet.hash}"`).replace(/href="fonts\/([a-z0-9-]+\.woff2)"/g,(m,name)=>fontFiles.has(name)?`href="fonts/${name}?v=${fontFiles.get(name).hash}"`:m).replaceAll('APP_VERSION',APP_VERSION),'text/html; charset=utf-8');
+function acceptedEncoding(req){const accept=String(req?.headers?.['accept-encoding']||'');return /\bbr\b/.test(accept)?'br':/\bgzip\b/.test(accept)?'gzip':''}
+function sendAsset(req,res,asset,cacheControl){const enc=acceptedEncoding(req),body=enc?asset[enc]:asset.body;res.writeHead(200,headers({'content-type':asset.type,'cache-control':cacheControl,vary:'accept-encoding','content-length':body.length,...(enc?{'content-encoding':enc}:{})}));res.end(body)}
+const CACHE_FOREVER='public, max-age=31536000, immutable';
 const agentInstaller = fs.readFileSync(path.join(ROOT,'scripts','agent-install.sh'));
 const agentUpgrader = fs.readFileSync(path.join(ROOT,'scripts','agent-upgrade.sh'));
 
 function headers(extra = {}) { return { 'cache-control':'no-store', 'content-security-policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", 'permissions-policy':'camera=(), microphone=(), geolocation=()', 'referrer-policy':'no-referrer', 'x-content-type-options':'nosniff', 'x-frame-options':'DENY', ...extra }; }
-function json(res, status, body, extra = {}) { res.writeHead(status, headers({ 'content-type':'application/json; charset=utf-8', ...extra })); res.end(JSON.stringify(body)); }
+// API answers over ~1 KB (dashboard, routes, access) are gzipped when the browser accepts it.
+function json(res, status, body, extra = {}) { let payload=Buffer.from(JSON.stringify(body));const gzip=payload.length>1024&&/\bgzip\b/.test(String(res.req?.headers?.['accept-encoding']||''));if(gzip)payload=zlib.gzipSync(payload,{level:6});res.writeHead(status, headers({ 'content-type':'application/json; charset=utf-8', ...(gzip?{'content-encoding':'gzip',vary:'accept-encoding'}:{}), ...extra }));res.end(payload); }
 const ip = requestIp;
 async function body(req, limit = 32 * 1024) {
   if (!String(req.headers['content-type']).startsWith('application/json')) throw Object.assign(new Error('application/json required'), { status: 415 });
@@ -297,7 +307,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   return json(res,404,{error:'not found'});
 }
 
-async function serveAdmin(req,res,prefix){try{const u=new URL(req.url,'http://admin.invalid');if(prefix!=='/'&&u.pathname===prefix&&req.method==='GET'){res.writeHead(308,headers({location:`${prefix}/`}));return res.end()}const rel=adminRelative(u.pathname,prefix);if(rel===null)return json(res,404,{error:'not found'});if(rel.startsWith('/api/'))return await api(req,res,rel.slice(4),prefix);if(req.method!=='GET')return json(res,405,{error:'method not allowed'});if(rel==='/app.js'){res.writeHead(200,headers({'content-type':'text/javascript; charset=utf-8'}));return res.end(appjs)}if(rel==='/style.css'){res.writeHead(200,headers({'content-type':'text/css; charset=utf-8'}));return res.end(stylesheet)}if(rel==='/help.css'){res.writeHead(200,headers({'content-type':'text/css; charset=utf-8'}));return res.end(helpStylesheet)}if(rel==='/fonts.css'){res.writeHead(200,headers({'content-type':'text/css; charset=utf-8','cache-control':'public, max-age=86400'}));return res.end(fontStylesheet)}if(rel.startsWith('/fonts/')){const font=fontFiles.get(rel.slice(7));if(!font)return json(res,404,{error:'not found'});res.writeHead(200,headers({'content-type':'font/woff2','cache-control':'public, max-age=31536000, immutable','content-length':font.length}));return res.end(font)}if(rel!=='/'&&rel!=='/index.html')return json(res,404,{error:'not found'});res.writeHead(200,headers({'content-type':'text/html; charset=utf-8'}));res.end(ui);}catch(e){json(res,e.status||400,{error:String(e.message||'request rejected').slice(0,160)});}}
+async function serveAdmin(req,res,prefix){try{const u=new URL(req.url,'http://admin.invalid');if(prefix!=='/'&&u.pathname===prefix&&req.method==='GET'){res.writeHead(308,headers({location:`${prefix}/`}));return res.end()}const rel=adminRelative(u.pathname,prefix);if(rel===null)return json(res,404,{error:'not found'});if(rel.startsWith('/api/'))return await api(req,res,rel.slice(4),prefix);if(req.method!=='GET')return json(res,405,{error:'method not allowed'});const asset=staticAssets.get(rel);if(asset)return sendAsset(req,res,asset,u.searchParams.get('v')===asset.hash?CACHE_FOREVER:'no-cache');if(rel.startsWith('/fonts/')){const font=fontFiles.get(rel.slice(7));if(!font)return json(res,404,{error:'not found'});res.writeHead(200,headers({'content-type':'font/woff2','cache-control':u.searchParams.get('v')===font.hash?CACHE_FOREVER:'public, max-age=86400','content-length':font.body.length}));return res.end(font.body)}if(rel!=='/'&&rel!=='/index.html')return json(res,404,{error:'not found'});sendAsset(req,res,ui,'no-store');}catch(e){json(res,e.status||400,{error:String(e.message||'request rejected').slice(0,160)});}}
 const admin=http.createServer((req,res)=>serveAdmin(req,res,cfg.adminPath));
 admin.requestTimeout=35_000;admin.headersTimeout=10_000;admin.listen(cfg.adminPort,cfg.adminHost,()=>console.log(`AegisRelay admin listening on http://${cfg.adminHost}:${cfg.adminPort}${cfg.adminPath}`));
 const relay=makeProxyHandler(localAgent.routeSource,key,metrics);
