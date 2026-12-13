@@ -628,6 +628,10 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .traffic-insights small{display:block;color:var(--text-3);font-size:10px;text-transform:uppercase;letter-spacing:.05em}
 .traffic-insights strong{display:block;font-size:19px;margin-top:3px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .traffic-insights em{display:block;font-style:normal;color:var(--text-3);font-size:11px;margin-top:2px}
+.quality-panel,.machine-panel{margin-top:14px}
+.quality-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+.perf-cell{white-space:nowrap;font-variant-numeric:tabular-nums}
+@media (max-width:900px){.quality-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .traffic-day{display:grid;grid-template-columns:60px 1fr 78px;align-items:center;gap:10px;padding:5px 0}
 .traffic-day>small{color:var(--text-3);font-size:11px;font-variant-numeric:tabular-nums}
 .traffic-track{height:7px;border-radius:99px;background:var(--surface-3);overflow:hidden}
@@ -801,3 +805,6 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
   .row-actions{justify-content:flex-start;flex-wrap:wrap;gap:7px;padding-top:12px;border-top:1px solid var(--line)}
   .row-actions .btn{padding:8px 13px;font-size:12px}
 }
+/* 14 nowrap date labels used to set the chart's min-content width and push phones into sideways scroll. */
+.dashboard-grid>*{min-width:0}
+@media(max-width:560px){.traffic-day:nth-child(even)>small{visibility:hidden}.traffic-value{display:none}.traffic-day:last-child .traffic-value,.traffic-day:hover .traffic-value{display:block}}

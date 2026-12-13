@@ -41,3 +41,31 @@ test('deleting a node drops its counters from the store and active table',()=>{
   assert.deepEqual(Object.keys(store.data.metrics.routes),[]);
   assert.equal(metrics.active.size,0);
 });
+test('playback quality: TTFB percentiles, 1 s instantaneous/peak rate and per-stream average',async()=>{
+  const store={data:{},save(){}},metrics=new Metrics(store),route={id:'q1',alias:'q1'};
+  // API requests never feed TTFB.
+  const api=metrics.begin(route);api.firstByte();api(200,100);
+  const done=metrics.begin(route,{playback:true});
+  await new Promise(r=>setTimeout(r,20));
+  done.firstByte();done.firstByte(); // idempotent
+  done.addBytes(2*1024*1024);
+  metrics.sample(1000); // 2 MiB in the last second
+  let node=metrics.snapshot([route]).nodes[0];
+  assert.equal(node.ttfbSamples,1);assert.ok(node.ttfbP50>=15&&node.ttfbP50<1000,`ttfb ${node.ttfbP50}`);
+  assert.equal(node.currentMbps,16.8);assert.equal(node.peakMbps,16.8);assert.ok(node.peakAt>0);
+  metrics.sample(1000); // idle tick: current drops, peak stays, sampler stops
+  node=metrics.snapshot([route]).nodes[0];
+  assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
+  await new Promise(r=>setTimeout(r,1010));
+  done(206,0);
+  node=metrics.snapshot([route]).nodes[0];
+  assert.equal(node.avgSamples,1);assert.ok(node.avgMbps>0&&node.avgMbps<17,`avg ${node.avgMbps}`);
+  metrics.sample(1000);assert.equal(metrics.sampler,null,'sampler stops once nothing moves');
+  const snap=metrics.snapshot([route]);assert.equal(snap.perf.ttfbSamples,1);assert.equal(snap.perf.peakMbps,16.8);
+});
+test('short playback bodies do not skew the average rate',()=>{
+  const store={data:{},save(){}},metrics=new Metrics(store),route={id:'q2',alias:'q2'};
+  const done=metrics.begin(route,{playback:true});done.firstByte();done(206,4096);
+  assert.equal(metrics.snapshot([route]).nodes[0].avgSamples,0);
+  clearInterval(metrics.sampler);
+});

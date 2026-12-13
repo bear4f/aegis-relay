@@ -5,6 +5,29 @@ const counter=value=>{
   return Number.isFinite(number)&&number>=0?Math.min(MAX_COUNTER,Math.floor(number)):0;
 };
 
+// Rates are Mbps with 0.1 precision; anything non-finite or absurd (>100 Gbps) reads as 0.
+const rate=value=>{const number=Number(value);return Number.isFinite(number)&&number>=0&&number<=100_000?Math.round(number*10)/10:0;};
+const PERF_MS_CAP=600_000;
+function cleanPerf(item){
+  return {
+    ttfbP50:Math.min(PERF_MS_CAP,counter(item?.ttfbP50)),ttfbP90:Math.min(PERF_MS_CAP,counter(item?.ttfbP90)),ttfbSamples:Math.min(1000,counter(item?.ttfbSamples)),
+    currentMbps:rate(item?.currentMbps),peakMbps:rate(item?.peakMbps),peakAt:counter(item?.peakAt),avgMbps:rate(item?.avgMbps),avgSamples:Math.min(1000,counter(item?.avgSamples))
+  };
+}
+// Merge several perf summaries (one per machine) into one. TTFB and average rate are sample-weighted;
+// instantaneous rates add up (machines serve in parallel), and the peak is the best single machine
+// (their peaks rarely coincide, so summing them would overstate it).
+export function mergePerf(list){
+  const items=(Array.isArray(list)?list:[]).filter(Boolean).map(cleanPerf);
+  const weighted=(field,weight)=>{const total=items.reduce((n,x)=>n+x[weight],0);return total?items.reduce((n,x)=>n+x[field]*x[weight],0)/total:0;};
+  const top=items.reduce((best,x)=>x.peakMbps>(best?.peakMbps||0)?x:best,null);
+  return {
+    ttfbP50:Math.round(weighted('ttfbP50','ttfbSamples')),ttfbP90:Math.round(weighted('ttfbP90','ttfbSamples')),ttfbSamples:items.reduce((n,x)=>n+x.ttfbSamples,0),
+    currentMbps:rate(items.reduce((n,x)=>n+x.currentMbps,0)),peakMbps:top?.peakMbps||0,peakAt:top?.peakAt||0,
+    avgMbps:rate(weighted('avgMbps','avgSamples')),avgSamples:items.reduce((n,x)=>n+x.avgSamples,0)
+  };
+}
+
 const cleanText=(value,max=80)=>String(value||'').replace(/[\r\n\0]/g,'').slice(0,max);
 // Cap on how many detailed viewer rows an agent ships per node each check-in. The distinct counts are
 // computed from the agent's full rolling set, so the badge stays accurate even past this cap.
@@ -28,7 +51,8 @@ export function sanitizeTelemetry(value) {
       requests:counter(item.requests),playbackRequests:counter(item.playbackRequests),errors:counter(item.errors),
       bytesIn:counter(item.bytesIn),bytesOut:counter(item.bytesOut),monthBytes:counter(item.monthBytes),
       active:counter(item.active),month:/^\d{4}-\d{2}$/.test(String(item.month||''))?String(item.month):'',
-      distinctIps:counter(item.distinctIps),distinctDevices:counter(item.distinctDevices),viewers:cleanViewers(item.viewers)
+      distinctIps:counter(item.distinctIps),distinctDevices:counter(item.distinctDevices),viewers:cleanViewers(item.viewers),
+      ...cleanPerf(item)
     });
   }
   const daily={};
@@ -37,6 +61,8 @@ export function sanitizeTelemetry(value) {
   }
   return {
     version:1,startedAt:cleanText(value.startedAt,40)||null,reportedAt:new Date().toISOString(),nodes,daily,
+    // Older agents send no perf block; their machine then shows zeros rather than a guess.
+    perf:value.perf?cleanPerf(value.perf):mergePerf(nodes),
     totalRequests:nodes.reduce((sum,node)=>sum+node.requests,0),
     playbackRequests:nodes.reduce((sum,node)=>sum+node.playbackRequests,0),
     errors:nodes.reduce((sum,node)=>sum+node.errors,0),
@@ -48,7 +74,7 @@ export function sanitizeTelemetry(value) {
 }
 
 export function telemetryFromMetrics(snapshot) {
-  return sanitizeTelemetry({version:1,startedAt:snapshot?.startedAt,nodes:snapshot?.nodes,daily:snapshot?.daily})||sanitizeTelemetry({nodes:[],daily:{}});
+  return sanitizeTelemetry({version:1,startedAt:snapshot?.startedAt,nodes:snapshot?.nodes,daily:snapshot?.daily,perf:snapshot?.perf})||sanitizeTelemetry({nodes:[],daily:{}});
 }
 
 export function aggregateTelemetry(items) {
@@ -62,6 +88,7 @@ export function aggregateTelemetry(items) {
     bytesIn:valid.reduce((sum,item)=>sum+counter(item.bytesIn),0),
     totalBytes:valid.reduce((sum,item)=>sum+counter(item.totalBytes),0),
     monthBytes:valid.reduce((sum,item)=>sum+counter(item.monthBytes),0),
-    active:valid.reduce((sum,item)=>sum+counter(item.active),0),daily
+    active:valid.reduce((sum,item)=>sum+counter(item.active),0),daily,
+    perf:mergePerf(valid.map(item=>item.perf))
   };
 }

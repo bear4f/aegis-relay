@@ -21,3 +21,15 @@ test('control plane aggregates daily and per-machine traffic without double coun
   const first=telemetryFromMetrics({startedAt:'2026-07-20T00:00:00Z',nodes:[{id:'local',requests:2,playbackRequests:1,bytesOut:100,monthBytes:100,active:0}],daily:{'2026-07-21':100}}),second=sanitizeTelemetry({nodes:[{id:'remote',requests:4,playbackRequests:3,bytesOut:250,monthBytes:200,active:1}],daily:{'2026-07-21':250}}),all=aggregateTelemetry([first,second]);
   assert.equal(all.totalBytes,350);assert.equal(all.monthBytes,300);assert.equal(all.totalRequests,6);assert.equal(all.playbackRequests,4);assert.equal(all.active,1);assert.equal(all.daily['2026-07-21'],350);
 });
+test('perf fields are sanitized and merged sample-weighted across machines',async()=>{
+  const {mergePerf}=await import('../src/telemetry.js');
+  const t=sanitizeTelemetry({nodes:[{id:'n',ttfbP50:'120',ttfbP90:1e12,ttfbSamples:4,currentMbps:-5,peakMbps:'88.88',avgMbps:Infinity,avgSamples:2}],daily:{},perf:{ttfbP50:120,ttfbSamples:4,peakMbps:88.8}});
+  const n=t.nodes[0];
+  assert.equal(n.ttfbP50,120);assert.equal(n.ttfbP90,600000);assert.equal(n.currentMbps,0);assert.equal(n.peakMbps,88.9);assert.equal(n.avgMbps,0);
+  assert.equal(t.perf.peakMbps,88.8);
+  const merged=mergePerf([{ttfbP50:100,ttfbSamples:3,currentMbps:10,peakMbps:50,peakAt:1,avgMbps:20,avgSamples:1},{ttfbP50:300,ttfbSamples:1,currentMbps:5,peakMbps:80,peakAt:2,avgMbps:40,avgSamples:3}]);
+  assert.equal(merged.ttfbP50,150);assert.equal(merged.currentMbps,15);assert.equal(merged.peakMbps,80);assert.equal(merged.peakAt,2);assert.equal(merged.avgMbps,35);
+  // An old agent without a perf block yields zeros, never NaN.
+  const old=sanitizeTelemetry({nodes:[{id:'x'}],daily:{}});assert.equal(old.perf.ttfbP50,0);assert.equal(old.perf.peakMbps,0);
+  assert.equal(aggregateTelemetry([t,old]).perf.peakMbps,88.8);
+});
