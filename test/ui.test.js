@@ -217,3 +217,17 @@ test('console polish: keyboard closes layers, units stay consistent, secondary p
   assert.match(html,/id="access-suspicious"/);assert.match(html,/id="access-search"/);assert.doesNotMatch(js,/⚠ 疑似|✓ 安全/);
   assert.match(js,/const DIAG_CONCURRENCY=2/);assert.match(html,/id="copy-diagnostic"/);
   assert.match(js,/'login\.failed':'登录失败'/);assert.match(html,/id="audit-search"/)});
+test('dashboard opens with a full rate trace, 24-hour times, untangled topology and folded offline machines',()=>{const js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8'),css=fs.readFileSync(new URL('../web/style.css',import.meta.url),'utf8'),html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),server=fs.readFileSync(new URL('../src/server.js',import.meta.url),'utf8');
+  assert.match(server,/rateHistory:rateHistory\.list\(\)/,'dashboard and SSE carry the in-memory rate buffer');
+  assert.match(js,/seedRate\(data\.rateHistory\)/);assert.match(js,/\$\('#rate-note'\)\.hidden=samples\.length>=2/);
+  assert.doesNotMatch(js,/new Date\([^)]*\)\.toLocale|toLocaleTimeString|toTimeString/,'timestamps go through fmtDateTime / fmtTime');
+  assert.match(js,/const fmtDateTime=/);assert.match(js,/const fmtTime=/);
+  assert.match(js,/function untangle\(/);assert.match(js,/const \{L:routes,R:stations\}=untangle\(allRoutes,allStations\)/);
+  assert.match(js,/class="machine-row"/);assert.match(js,/const machineDown=/);
+  assert.match(js,/sort\(\(a,b\)=>Number\(!!b\.suspicious\)-Number\(!!a\.suspicious\)\)/,'suspicious access nodes first');
+  assert.match(js,/class="runtime-summary/);
+  assert.match(html,/filter="url\(#rate-glow\)"/);assert.equal((html.match(/class="kpi"/g)||[]).length,4);
+  assert.match(css,/\.sidebar\{[^}]*background:var\(--rail\)/);assert.match(css,/--rail:#111924/);
+  assert.match(css,/\.line-badge\{[^}]*color-mix\(in srgb,var\(--lc,var\(--line-2\)\) 14%,var\(--surface\)\)/);
+  assert.doesNotMatch(css,/color:var\(--text-2\)!important;font:11px var\(--mono\)/,'line badges are no longer forced grey');
+  assert.doesNotMatch(css,/gradient\(/)});

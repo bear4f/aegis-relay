@@ -8,6 +8,7 @@ import { cleanAlias, deriveKey, hashPassword, newTotpSecret, randomToken, RateLi
 import { Store } from './store.js';
 import { dropRouteRuntime, getRuntimeStatus, handleUpgrade, makeProxyHandler, RELAY_SERVER_OPTIONS, validateUpstreamList } from './proxy.js';
 import { Metrics } from './metrics.js';
+import { createRateHistory, liveRate } from './rate-history.js';
 import { diagnoseRoute } from './diagnostics.js';
 import { Notifier } from './notifier.js';
 import { clientCredentials, savedCredentials } from './credentials.js';
@@ -158,12 +159,14 @@ function nodeChannels(machines, route, includeViewers){
 // Alert on distinct DEVICES, not IPs: mainland dynamic IPs (WiFi/5G/CGNAT) churn one legitimate
 // viewer across many IPs, but an Emby device id is stable per player, and a household has a bounded
 // device count — a redistributed relay is what shows a spike of distinct devices.
+const rateHistory=createRateHistory();
 function dashboardSnapshot(){
   const {localSnapshot,machines}=machineTelemetryList();
   const combined=aggregateTelemetry(machines.map(machine=>machine.telemetry));
   const routeById=new Map(store.data.routes.map(r=>[r.id,r]));
   const nodes=localSnapshot.nodes.map(n=>{const r=routeById.get(n.id),b=nodeChannels(machines,r||{id:n.id},false),perf=mergePerf(machines.flatMap(m=>(m.telemetry?.nodes||[]).filter(x=>x.id===n.id)));return{...n,...perf,distinctIps:b.distinctIps,distinctDevices:b.distinctDevices,accessAlertThreshold:Number(r?.accessAlertThreshold||0),suspicious:b.suspicious}});
-  return {...localSnapshot,nodes,totalRequests:combined.totalRequests,totalBytes:combined.totalBytes,monthBytes:combined.monthBytes,playbackRequests:combined.playbackRequests,errors:combined.errors,active:combined.active,daily:combined.daily,perf:combined.perf,machines,onlineMachines:machines.filter(machine=>machine.status==='online'&&machine.proxyHealthy).length};
+  rateHistory.record(liveRate(machines,combined.perf?.currentMbps));
+  return {...localSnapshot,rateHistory:rateHistory.list(),nodes,totalRequests:combined.totalRequests,totalBytes:combined.totalBytes,monthBytes:combined.monthBytes,playbackRequests:combined.playbackRequests,errors:combined.errors,active:combined.active,daily:combined.daily,perf:combined.perf,machines,onlineMachines:machines.filter(machine=>machine.status==='online'&&machine.proxyHealthy).length};
 }
 // Full per-node viewer roster (IP + device), merged and de-duplicated across every machine serving it.
 function accessSnapshot(){
@@ -329,5 +332,7 @@ proxy.listen(cfg.proxyPort,cfg.proxyHost,()=>console.log(`AegisRelay proxy liste
 process.on('uncaughtException',err=>console.error('[aegis] uncaught exception',err&&err.stack||err));
 process.on('unhandledRejection',err=>console.error('[aegis] unhandled rejection',err&&err.stack||err));
 const flushTimer=setInterval(()=>store.save(),60_000);flushTimer.unref();
+// Keep the rate trace filling while nobody has the dashboard open; an open dashboard already samples it.
+const rateTimer=setInterval(()=>{if(Date.now()-rateHistory.lastAt()<4500)return;try{const {machines}=machineTelemetryList();rateHistory.record(liveRate(machines))}catch{}},5000);rateTimer.unref();
 const reminderTimer=setInterval(()=>notifier.tick(store.data.routes),60*60_000);reminderTimer.unref();
 for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>{clearInterval(flushTimer);clearInterval(reminderTimer);store.save();admin.close();proxy.close(()=>process.exit(0));setTimeout(()=>process.exit(1),10_000).unref();});
