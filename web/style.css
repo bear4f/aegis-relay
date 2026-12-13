@@ -5,7 +5,7 @@
    Noto Sans SC sets Chinese. Colours are tokens; dark mode only swaps them. */
 
 :root{
-  --font:"Aegis Sans","Aegis CJK",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --font:"Aegis Sans","Aegis UI","Aegis CJK",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
   --mono:"Aegis Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   --bg:#f5f7f9;--surface:#fff;--surface-2:#f8fafc;--inset:#eef2f6;
   --line:#e3e8ee;--line-2:#c9d2dc;
