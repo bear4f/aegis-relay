@@ -77,7 +77,7 @@ const msText=value=>Number(value)>0?`${Math.round(Number(value))} ms`:'—';
 const rateText=(value,zero=false)=>{const v=Number(value)||0;if(!v)return zero?'0 Mbps':'—';return v>=1000?`${(v/1000).toFixed(2)} Gbps`:`${v>=100?Math.round(v):v.toFixed(1)} Mbps`;};
 function renderDashboard(data){
   const machines=Array.isArray(data.machines)?data.machines:[],online=machines.filter(machine=>machine.status==='online'&&machine.proxyHealthy).length;
-  $('#m-nodes').textContent=state.routes.length;$('#m-running').textContent=`${data.running} 个运行中`;$('#m-traffic').textContent=bytes(data.totalBytes);$('#m-month-traffic').textContent=`本月 ${bytes(data.monthBytes)}`;$('#m-requests').textContent=Number(data.totalRequests||0).toLocaleString();$('#m-active').textContent=`${data.active||0} 个活动连接`;$('#m-agents').textContent=`${online} / ${machines.length}`;$('#m-agent-state').textContent=machines.length?`${machines.length-online} 台需关注`:'暂无代理机器';
+  $('#m-nodes').textContent=state.routes.length;$('#m-running').textContent=`${state.routes.filter(r=>r.enabled).length} 个运行中`;$('#m-traffic').textContent=bytes(data.totalBytes);$('#m-month-traffic').textContent=`本月 ${bytes(data.monthBytes)}`;$('#m-requests').textContent=Number(data.totalRequests||0).toLocaleString();$('#m-active').textContent=`${data.active||0} 个活动连接`;$('#m-agents').textContent=`${online} / ${machines.length}`;$('#m-agent-state').textContent=machines.length?`${machines.length-online} 台需关注`:'暂无代理机器';
   const days=recentDays(data.daily),max=Math.max(1,...days.map(day=>day.bytes)),today=days.at(-1)?.bytes||0,week=days.slice(-7).reduce((sum,day)=>sum+day.bytes,0),peak=days.reduce((best,day)=>day.bytes>best.bytes?day:best,days[0]);
   $('#traffic-chart').innerHTML=days.map(day=>{const pct=day.bytes?Math.max(3,day.bytes/max*100):0;return`<div class="traffic-day${day.bytes?'':' empty'}" title="${day.key} · ${bytes(day.bytes)}"><div class="traffic-track"><i style="height:${pct}%"></i>${day.bytes?`<b class="traffic-value" style="bottom:calc(${pct}% + 6px)">${bytes(day.bytes)}</b>`:''}</div><small>${day.label}</small></div>`}).join('');
   $('#traffic-insights').innerHTML=`<div><small>今日流量</small><strong>${bytes(today)}</strong></div><div><small>近 7 天</small><strong>${bytes(week)}</strong></div><div><small>单日峰值</small><strong>${bytes(peak?.bytes||0)}</strong><em>${peak?.label||'—'}</em></div><div><small>播放请求</small><strong>${Number(data.playbackRequests||0).toLocaleString()}</strong></div>`;
@@ -92,15 +92,25 @@ function renderDashboard(data){
 // Every node is drawn as a metro line: its stations are the machines that serve it, its terminus is the Emby origin.
 const LINE_COLORS=8;
 function lineStyle(route){const i=Math.max(0,state.routes.findIndex(r=>r.id===route.id));return`--lc:var(--l${i%LINE_COLORS+1})`}
-function lineBadge(route){const code=String(route.alias||'').replace(/[^A-Za-z0-9]/g,'').slice(0,4).toUpperCase()||String(route.name||'?').slice(0,2);return`<span class="line-badge${route.enabled?'':' off'}" style="${lineStyle(route)}">${escapeHtml(code)}</span>`}
+// Badge code: first four letters of the short path; when two lines share them (younopro/younoplus),
+// fall back to a mix of leading and trailing letters so every badge on screen stays distinct.
+function badgeCode(route){const clean=r=>String(r.alias||'').replace(/[^A-Za-z0-9]/g,'').toUpperCase(),a=clean(route);if(!a)return String(route.name||'?').slice(0,2);const taken=new Set(state.routes.filter(r=>r.id!==route.id).map(r=>clean(r).slice(0,4)));for(const c of [a.slice(0,4),a.slice(0,3)+a.slice(-1),a.slice(0,2)+a.slice(-2),a.slice(0,1)+a.slice(-3)])if(!taken.has(c))return c;return a.slice(0,4)}
+function lineBadge(route){const code=badgeCode(route);return`<span class="line-badge${route.enabled?'':' off'}" style="${lineStyle(route)}">${escapeHtml(code)}</span>`}
 function originHost(route){try{return new URL(route.upstreams[0]).host}catch{return'源站'}}
 function renderRouteMap(machines){
-  const rows=state.routes.map(r=>{
-    const serving=machines.filter(m=>(m.routeIds||[]).includes(r.id)),tele=serving.flatMap(m=>(m.telemetry?.nodes||[]).filter(n=>n.id===r.id));
-    const month=tele.reduce((sum,n)=>sum+Number(n.monthBytes||0),0),active=tele.reduce((sum,n)=>sum+Number(n.active||0),0);
-    const stops=serving.map((m,i)=>{const left=serving.length===1?45:12+i*(66/(serving.length-1));const up=m.status==='online'&&m.proxyHealthy;return`<span class="rm-stop machine${up?'':' down'}" style="left:${left}%"><i></i><span>${escapeHtml(m.name)}</span></span>`}).join('');
-    return`<div class="rm-row"><div class="rm-name">${lineBadge(r)}<div><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/${r.enabled?'':' 已停用'}</small></div></div><div class="rm-track${r.enabled?'':' off'}" style="${lineStyle(r)}"><span class="rm-rail"></span>${r.enabled?stops:''}<span class="rm-stop end" style="left:100%"><i></i><span>${escapeHtml(originHost(r))}</span></span></div><div class="rm-stat"><b>${bytes(month)}</b><small${active?' class="playing"':''}>${r.enabled?(active?`${active} 在播`:'空闲'):'停运'}</small></div></div><span class="rm-sep"></span>`}).join('');
-  $('#dashboard-nodes').innerHTML=rows?`<span class="rm-head">线路</span><span class="rm-head">代理机器 → 源站</span><span class="rm-head r">本月</span><span class="rm-sep"></span>${rows.replace(/<span class="rm-sep"><\/span>$/,'')}`:'<div class="empty-state"><p>还没有节点。新增一个节点后，它会在这里显示为一条线路。</p></div>';
+  const routes=state.routes,host=$('#dashboard-nodes');
+  if(!routes.length){host.removeAttribute('style');host.innerHTML='<div class="empty-state"><p>还没有节点。新增一个节点后，它会在这里显示为一条线路。</p></div>';return}
+  // Stations are shared columns: a machine's name is printed once in the header and every line that
+  // stops there gets a dot in that column, like a strip map, instead of repeating names on every row.
+  const stations=machines.filter(m=>routes.some(r=>(m.routeIds||[]).includes(r.id))),up=m=>m.status==='online'&&m.proxyHealthy!==false;
+  host.style.setProperty('--stations',Math.max(1,stations.length));
+  const head=`<div class="rm-row rm-header"><span class="rm-head">线路</span><div class="rm-grid">${stations.map(m=>`<span class="rm-label${up(m)?'':' down'}" title="${escapeHtml(m.name)}${up(m)?'':'（离线或代理异常）'}">${escapeHtml(m.name)}</span>`).join('')||'<span class="rm-label">尚未部署到代理机器</span>'}<span></span></div><span class="rm-head">源站</span><span class="rm-head r">本月</span></div>`;
+  const rows=routes.map(r=>{
+    const serving=stations.filter(m=>(m.routeIds||[]).includes(r.id)),tele=serving.flatMap(m=>(m.telemetry?.nodes||[]).filter(n=>n.id===r.id));
+    const month=tele.reduce((sum,n)=>sum+Number(n.monthBytes||0),0),active=tele.reduce((sum,n)=>sum+Number(n.active||0),0),origin=originHost(r);
+    const cells=stations.map(m=>serving.includes(m)&&r.enabled?`<span class="rm-cell"><i class="rm-dot${up(m)?'':' down'}" title="${escapeHtml(m.name)}"></i></span>`:'<span class="rm-cell"></span>').join('')||'<span class="rm-cell"></span>';
+    return`<div class="rm-row"><div class="rm-name">${lineBadge(r)}<div><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/${r.enabled?'':' · 已停用'}</small></div></div><div class="rm-track${r.enabled?'':' off'}" style="${lineStyle(r)}"><span class="rm-rail"></span><div class="rm-grid">${cells}<span class="rm-cell"><i class="rm-end"></i></span></div></div><div class="rm-origin" title="${escapeHtml(origin)}"><span class="rm-via">${serving.length} 台机器 → </span>${escapeHtml(origin)}</div><div class="rm-stat"><b>${bytes(month)}</b><small${active?' class="playing"':''}>${r.enabled?(active?`${active} 在播`:'空闲'):'停运'}</small></div></div>`}).join('');
+  host.innerHTML=head+rows;
 }
 // Big figures read better with a quieter unit: "9.0 MB" -> 9.0<span class="unit">MB</span>.
 function unitize(root=document){for(const el of root.querySelectorAll('.metric strong,.traffic-insights strong')){const m=/^([\d.,]+)\s([A-Za-z]+)$/.exec(el.textContent.trim());if(m)el.innerHTML=`${m[1]}<span class="unit">${m[2]}</span>`}}
