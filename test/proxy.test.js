@@ -250,29 +250,69 @@ test('atomic local-agent apply keeps in-flight playback on the old revision',asy
 });
 test('private upstreams are denied unless explicitly allowed',async()=>{await assert.rejects(()=>validateUpstream('http://127.0.0.1:8096',false));assert.equal(await validateUpstream('http://127.0.0.1:8096',true),'http://127.0.0.1:8096')});
 test('upstream lists support newline and semicolon separators',async()=>{const list=await validateUpstreamList('http://127.0.0.1:1;\nhttp://127.0.0.1:2',true);assert.deepEqual(list,['http://127.0.0.1:1','http://127.0.0.1:2'])});
-test('upstream redirects stay behind the relay and preserve playback ranges',async()=>{
-  let relay,cdnRequest;
+test('playback redirects are followed inside the relay with sanitized headers and ranges',async()=>{
+  let relay,cdnRequest,originHits=0;
   const cdn=http.createServer((q,s)=>{cdnRequest={url:q.url,headers:q.headers};s.writeHead(206,{'content-type':'video/mp4','content-range':'bytes 0-3/10'});s.end('data')});
-  const origin=http.createServer((q,s)=>{s.writeHead(302,{location:`http://127.0.0.1:${cdn.address().port}/file.mp4?sig=private`});s.end()});
+  const origin=http.createServer((q,s)=>{originHits++;s.writeHead(302,{location:`http://127.0.0.1:${cdn.address().port}/file.mp4?sig=private`});s.end()});
   try{
     const cp=await listen(cdn),op=await listen(origin),key=deriveKey('z'.repeat(32));
-    assert.equal(cp,cdn.address().port);
     const route={id:'redirect',alias:'media',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${op}`],allowPrivate:true},store={data:{routes:[route]}};
     relay=http.createServer(makeProxyHandler(store,key));
-    const port=await listen(relay),first=await request(port,'/media/Videos/1/stream',{headers:{host:'relay.example','x-forwarded-proto':'https'}});
+    const port=await listen(relay);
+    const streamed=await request(port,'/media/Videos/1/stream',{headers:{host:'relay.example','x-forwarded-proto':'https',range:'bytes=0-3',authorization:'secret',cookie:'session=secret','x-emby-token':'secret'}});
+    // One client round trip: the player never sees the CDN hop or its address.
+    assert.equal(streamed.status,206);assert.equal(streamed.body.toString(),'data');assert.equal(streamed.headers.location,undefined);
+    assert.equal(JSON.stringify(streamed.headers).includes(String(cp)),false);
+    assert.equal(originHits,1);
+    assert.equal(cdnRequest.url,'/file.mp4?sig=private');assert.equal(cdnRequest.headers.range,'bytes=0-3');
+    assert.equal(cdnRequest.headers.authorization,undefined);assert.equal(cdnRequest.headers.cookie,undefined);assert.equal(cdnRequest.headers['x-emby-token'],undefined);
+    // A CDN hop is not one of the node's lines and must not affect its health.
+    assert.equal(getRuntimeStatus([route])[0].upstreams[0].lastError,'');
+  }finally{
+    if(relay)await close(relay);
+    await close(origin);await close(cdn);
+  }
+});
+test('a failing followed hop falls back to the sealed relay redirect, which still streams later',async()=>{
+  let relay,down=true,cdnHits=0;
+  const cdn=http.createServer((q,s)=>{cdnHits++;if(down)return q.socket.destroy();s.writeHead(206,{'content-type':'video/mp4','content-range':'bytes 0-3/10'});s.end('data')});
+  const origin=http.createServer((q,s)=>{s.writeHead(302,{location:`http://127.0.0.1:${cdn.address().port}/file.mp4?sig=private`});s.end()});
+  try{
+    const cp=await listen(cdn),op=await listen(origin),key=deriveKey('y'.repeat(32));
+    const route={id:'fallback',alias:'media',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${op}`],allowPrivate:true},store={data:{routes:[route]}};
+    relay=http.createServer(makeProxyHandler(store,key));
+    const port=await listen(relay),first=await request(port,'/media/Videos/1/stream',{headers:{host:'relay.example','x-forwarded-proto':'https',range:'bytes=0-3'}});
     assert.equal(first.status,302);
     assert.match(first.headers.location,/^https:\/\/relay\.example\/media\/\.aegis-relay\/[A-Za-z0-9_-]+$/);
     assert.equal(first.headers.location.includes(String(cp)),false);
+    assert.ok(cdnHits>=1);
+    assert.equal(getRuntimeStatus([route])[0].upstreams[0].lastError,'');
+    down=false;
     const continuation=new URL(first.headers.location).pathname;
-    const streamed=await request(port,continuation,{headers:{host:'relay.example',range:'bytes=0-3',authorization:'secret',cookie:'session=secret','x-emby-token':'secret'}});
+    const streamed=await request(port,continuation,{headers:{host:'relay.example',range:'bytes=0-3'}});
     assert.equal(streamed.status,206);assert.equal(streamed.body.toString(),'data');
-    assert.equal(cdnRequest.url,'/file.mp4?sig=private');assert.equal(cdnRequest.headers.range,'bytes=0-3');
-    assert.equal(cdnRequest.headers.authorization,undefined);assert.equal(cdnRequest.headers.cookie,undefined);assert.equal(cdnRequest.headers['x-emby-token'],undefined);
     const tampered=`${continuation.slice(0,-1)}${continuation.endsWith('A')?'B':'A'}`;
     assert.equal((await request(port,tampered)).status,404);
   }finally{
     if(relay)await close(relay);
     await close(origin);await close(cdn);
+  }
+});
+test('media direct mode hands playback redirects to the player and keeps API redirects relayed',async()=>{
+  let relay;
+  const origin=http.createServer((q,s)=>{s.writeHead(302,{location:'https://cdn.example/file.mp4?sig=abc'});s.end()});
+  try{
+    const op=await listen(origin),key=deriveKey('x'.repeat(32));
+    const route={id:'direct',alias:'media',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${op}`],allowPrivate:true,mediaDirect:true},store={data:{routes:[route]}};
+    relay=http.createServer(makeProxyHandler(store,key));
+    const port=await listen(relay);
+    const video=await request(port,'/media/Videos/1/stream',{headers:{host:'relay.example','x-forwarded-proto':'https'}});
+    assert.equal(video.status,302);assert.equal(video.headers.location,'https://cdn.example/file.mp4?sig=abc');
+    const api=await request(port,'/media/Users/1/Views',{headers:{host:'relay.example','x-forwarded-proto':'https'}});
+    assert.equal(api.status,302);assert.match(api.headers.location,/^https:\/\/relay\.example\/media\/\.aegis-relay\//);
+  }finally{
+    if(relay)await close(relay);
+    await close(origin);
   }
 });
 test('authorized compatibility profile rewrites only declared client headers',async()=>{let got;const upstream=http.createServer((q,s)=>{got=q.headers;s.end('ok')}),up=await listen(upstream),key=deriveKey('h'.repeat(32));const store={data:{routes:[{id:'headers',alias:'headers',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${up}`],allowPrivate:true,clientProfile:{enabled:true,userAgent:'Authorized UA',client:'Authorized Client',deviceName:'Relay Device'}}]}};const relay=http.createServer(makeProxyHandler(store,key)),port=await listen(relay);await fetch(`http://127.0.0.1:${port}/headers/System/Info`);assert.equal(got['user-agent'],'Authorized UA');assert.equal(got['x-emby-client'],'Authorized Client');assert.equal(got['x-emby-device-name'],'Relay Device');await close(relay);await close(upstream)});
@@ -302,11 +342,8 @@ test('toolbox target changes are wrapped and requested through AegisRelay',async
     const gp=await listen(gateway);gatewayPort=gp;
     const key=deriveKey('j'.repeat(32)),route={id:'nested-redirect',alias:'movie',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${gp}${base}`],allowPrivate:true},store={data:{routes:[route]}};
     relay=http.createServer(makeProxyHandler(store,key));const port=await listen(relay);
-    const first=await request(port,'/movie/Videos/1/stream',{headers:{host:'movie.example','x-forwarded-proto':'https'}});
-    assert.equal(first.status,302);assert.match(first.headers.location,/^https:\/\/movie\.example\/movie\/\.aegis-relay\//);
-    assert.equal(first.headers.location.includes(cdn),false);
-    const second=await request(port,new URL(first.headers.location).pathname,{headers:{host:'movie.example',range:'bytes=0-'}});
-    assert.equal(second.status,206);assert.equal(second.body.toString(),'proxied-media');
+    const first=await request(port,'/movie/Videos/1/stream',{headers:{host:'movie.example','x-forwarded-proto':'https',range:'bytes=0-'}});
+    assert.equal(first.status,206);assert.equal(first.body.toString(),'proxied-media');assert.equal(first.headers.location,undefined);
     assert.deepEqual(seen,[`${base}/Videos/1/stream`,cdn]);
   }finally{if(relay)await close(relay);await close(gateway)}
 });

@@ -45,7 +45,7 @@ export function runtimeRoutes(nodes) {
   return nodes.map(node=>({
     id:node.id,alias:node.alias,name:node.name,enabled:node.enabled,upstreams:node.upstreams,
     allowPrivate:node.allowPrivate,tlsVerify:node.tlsVerify,showOnHome:node.showOnHome,
-    clientProfile:node.clientProfile,streamRewrite:node.streamRewrite,speedLimitMbps:node.speedLimitMbps,monthlyQuotaGB:node.monthlyQuotaGB,
+    clientProfile:node.clientProfile,streamRewrite:node.streamRewrite,speedLimitMbps:node.speedLimitMbps,monthlyQuotaGB:node.monthlyQuotaGB,mediaDirect:node.mediaDirect===true,
     accessMode:node.access.mode,
     ...(node.access.mode==='key'?{authVersion:node.access.algorithm,routeAuthKey:node.access.routeAuthKey,keyDigest:node.access.digest,...(Array.isArray(node.access.channels)&&node.access.channels.length?{channels:node.access.channels.map(c=>({id:c.id,routeAuthKey:c.routeAuthKey,keyDigest:c.digest,authVersion:node.access.algorithm}))}:{})}:{})
   }));

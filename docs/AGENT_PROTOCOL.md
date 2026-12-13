@@ -33,6 +33,7 @@ Phase 2 已落地：
 - `0.5.0` 已注册 Agent 可使用 `agent-upgrade.sh` 就地升级，原注册身份不会变化。
 - Let's Encrypt 联系邮箱在控制面加密存储并统一管理，enrollment 命令由控制面自动注入；每台机器不再单独录入邮箱。
 - `telemetry-v1` 将逐节点请求、播放、上下行字节、月度字节、错误、活动连接和最近 31 天日流量放入已签名的 check-in；控制面只接受有界计数并重新计算总量。Agent 每 60 秒使用本机独立存储密钥加密落盘，长播放按数据块持续计数。自 v0.11.0 起同一结构可附带播放质量字段（逐节点及整机的 `ttfbP50`/`ttfbP90`/`ttfbSamples` 毫秒、`currentMbps`/`peakMbps`/`avgMbps` 与样本数、`peakAt`），控制面按上限裁剪（毫秒 ≤600000、速率 ≤100000 Mbps，非有限值记 0）；这些字段只在内存中统计、不落盘，旧 Agent 不发送时按 0 处理，协议版本不变。
+- 节点的 `mediaDirect` 自 v0.12.0 起为可选字段，只在节点开启「视频直连」时出现且值为 `true`；未开启的节点不带此字段，因此已有快照的哈希与修订号不变。旧 Agent 忽略该字段，继续中转视频。
 
 25 秒服务端挂起式长轮询和更细粒度运行指标仍是后续优化；当前 15 秒签名轮询不影响配置正确性或离线播放能力。
 
@@ -444,6 +445,7 @@ Agent
       "streamRewrite": {"enabled": false, "domains": []},
       "speedLimitMbps": 0,
       "monthlyQuotaGB": 0,
+      "mediaDirect": true,
       "access": {
         "mode": "key",
         "algorithm": "hmac-sha256-v1",

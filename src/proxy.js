@@ -14,6 +14,12 @@ import { guardedLookup } from './lookup.js';
 const HOP = new Set(['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade']);
 const RETRY_STATUS = new Set([502, 503, 504]);
 const RELAY_REDIRECT_SEGMENT = '.aegis-relay';
+// A playback redirect (Emby -> CDN / cloud-drive link) is followed inside the relay instead of being
+// bounced back to the player: the player would only come straight back to this relay with the sealed
+// URL, so following here saves one full client<->relay round trip on every start and seek. Bounded,
+// and any failure falls back to the old bounce so the outcome is never worse than before.
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+const MAX_MEDIA_FOLLOW_HOPS = 5;
 // Front/back-split Emby servers hand the client a stream URL on a *different* domain than the one it
 // logged in through. We rewrite those absolute URLs in text/API responses to route through this
 // relay under a dedicated path so the client never leaves our domain, and proxy the path back to the
@@ -588,9 +594,12 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
     const routeOrigins=new Set([...normalizedUpstreams(route),...streamRewriteDomains(route).flatMap(h=>[`https://${h}`,`http://${h}`])].map(value=>{try{return new URL(value).origin}catch{return''}}).filter(Boolean));
     const announcesPlayback=/\/playbackinfo\/?$/i.test(found.rest);
     // sameRetry counts quick re-tries of the SAME upstream (see retrySame below).
-    const attempt=(targetValue,index,freshSocket=false,sameRetry=0)=>{
+    const attempt=(targetValue,index,freshSocket=false,sameRetry=0,follow=null)=>{
       if (finished || clientGone) return;
-      const directTarget=(continuation&&index===0&&continuation.target)||(vod&&index===0&&vod.target)||null;
+      // A followed CDN hop is not one of the node's upstreams: its errors must not trip the node's
+      // circuit breaker or trigger failover to another line.
+      const okMark=follow?()=>{}:markSuccess,failMark=follow?()=>{}:markFailure;
+      const directTarget=(follow&&follow.target)||(continuation&&index===0&&continuation.target)||(vod&&index===0&&vod.target)||null;
       const target=directTarget||joinTarget(targetValue,found.rest,relaySearch), base=new URL(targetValue), requestHeaders={...originalHeaders};
       requestHeaders.host=target.host;
       if (!routeOrigins.has(target.origin)) { delete requestHeaders.authorization; delete requestHeaders.cookie; delete requestHeaders['x-emby-token']; }
@@ -614,8 +623,8 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       // "playback failed". Before any byte is forwarded, a safe request is re-tried on the same
       // upstream after a short backoff. When another upstream exists, failover still takes precedence.
       const retrySame=()=>{
-        if(!canRetry||sameRetry>=SAME_UPSTREAM_RETRIES||index+1<configured.length||clientGone||res.headersSent)return false;
-        const timer=setTimeout(()=>attempt(targetValue,index,false,sameRetry+1),SAME_UPSTREAM_BACKOFF_MS[sameRetry]);
+        if(!canRetry||sameRetry>=SAME_UPSTREAM_RETRIES||(!follow&&index+1<configured.length)||clientGone||res.headersSent)return false;
+        const timer=setTimeout(()=>attempt(targetValue,index,false,sameRetry+1,follow),SAME_UPSTREAM_BACKOFF_MS[sameRetry]);
         timer.unref?.();return true;
       };
       // Short guard for the TCP connect only; once connected, allow a long idle window so slow
@@ -623,7 +632,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       const up=(target.protocol==='https:'?https:http).request(options,upRes=>{
         clearTimeout(connectTimer);
         const status=upRes.statusCode||502;
-        if (canRetry && RETRY_STATUS.has(status) && index+1<configured.length) { markFailure(route,targetValue,`HTTP ${status}`); upRes.resume(); return attempt(configured[index+1],index+1); }
+        if (!follow && canRetry && RETRY_STATUS.has(status) && index+1<configured.length) { failMark(route,targetValue,`HTTP ${status}`); upRes.resume(); return attempt(configured[index+1],index+1); }
         if (RETRY_STATUS.has(status) && retrySame()) { upRes.resume(); return; }
         // This stream just took the pool's idle socket; open the next spare now so the seek that
         // follows (players abort the old request, destroying its socket) does not start cold.
@@ -632,18 +641,28 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
           const releaseActive=trackActiveStream({...options,agent:secure?httpsMediaAgent:httpMediaAgent},base.pathname,requestHeaders['user-agent']);
           res.once('close',releaseActive);
         }
-        if(RETRY_STATUS.has(status))markFailure(route,targetValue,`HTTP ${status}`);else markSuccess(route,targetValue); const out=cleanResponseHeaders(upRes.headers);
+        if(RETRY_STATUS.has(status))failMark(route,targetValue,`HTTP ${status}`);else okMark(route,targetValue); const out=cleanResponseHeaders(upRes.headers);
         if (out.location) {
           try {
             const loc=new URL(out.location,target);
             if(!['http:','https:'].includes(loc.protocol)||loc.username||loc.password)delete out.location;
-            else if(!continuation&&!vod&&loc.origin===base.origin){
-              const redirectedPath=externalRedirectPath(loc,base);
+            else {
               // Keep ordinary login/navigation redirects readable. A redirect outside the configured
               // upstream base is wrapped below so the client must return through this relay.
-              out.location=redirectedPath===null?publicRelayLocation(found,loc,publicContext,key,playback):(publicContext.host?`${publicContext.proto}://${publicContext.host}${found.prefix}${redirectedPath}${loc.search}${loc.hash}`:`${found.prefix}${redirectedPath}${loc.search}${loc.hash}`);
+              const redirectedPath=(!continuation&&!vod&&!follow&&loc.origin===base.origin)?externalRedirectPath(loc,base):null;
+              if(redirectedPath!==null)out.location=publicContext.host?`${publicContext.proto}://${publicContext.host}${found.prefix}${redirectedPath}${loc.search}${loc.hash}`:`${found.prefix}${redirectedPath}${loc.search}${loc.hash}`;
+              // Opt-in per node: hand the media link straight to the player so video bytes bypass the
+              // relay entirely (peak speed = player<->CDN). Everything else stays proxied.
+              else if(playback&&route.mediaDirect===true)out.location=loc.href;
+              else{
+                const relayLocation=publicRelayLocation(found,loc,publicContext,key,playback),hops=follow?.hops||0;
+                if(playback&&canRetry&&REDIRECT_STATUS.has(status)&&hops<MAX_MEDIA_FOLLOW_HOPS){
+                  upRes.resume();
+                  return attempt(targetValue,index,false,0,{target:loc,hops:hops+1,fallback:{status,headers:{...out,location:relayLocation}}});
+                }
+                out.location=relayLocation;
+              }
             }
-            else out.location=publicRelayLocation(found,loc,publicContext,key,playback);
           }
           catch { delete out.location; }
         }
@@ -733,16 +752,16 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
               // completed end.
               if(retries>=MEDIA_RESUME_ATTEMPTS||totalResumes>=MEDIA_RESUME_TOTAL_CAP||resumeTimes.length>=MEDIA_RESUME_PER_MINUTE)break;
               const next=plan.start+streamed;retries++;totalResumes++;resumeTimes.push(nowMs);
-              try{current=await openResume(plan,next);markSuccess(route,targetValue);}
+              try{current=await openResume(plan,next);okMark(route,targetValue);}
               catch(error){lastError=error;}
             }
             if(clientGone||res.destroyed){finishMetric();return;}
             if(streamed===plan.length){res.end();finishMetric();return;}
             const error=lastError||Object.assign(new Error('upstream media ended before content-length'),{code:'ECONNRESET'});
-            markFailure(route,targetValue,safeUpstreamError(error));finishMetric(true);
+            failMark(route,targetValue,safeUpstreamError(error));finishMetric(true);
             if(!res.destroyed)res.destroy(error);
           };
-          run().catch(error=>{markFailure(route,targetValue,safeUpstreamError(error));finishMetric(true);if(!res.destroyed)res.destroy(error)});
+          run().catch(error=>{failMark(route,targetValue,safeUpstreamError(error));finishMetric(true);if(!res.destroyed)res.destroy(error)});
         };
         // The stream-URL rewrite only touches API bodies and explicit HLS/DASH manifests. Every other
         // playback response is passed straight through, including non-Range HTTP 200 bodies with a
@@ -810,10 +829,16 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         // the exact same thing. `usesPool` alone is not proof of reuse — a pool's first socket is new.
         const resettable=err.code==='ECONNRESET'||err.code==='EPIPE';
         const staleSocket=(( up.reusedSocket===true&&resettable )||err.reusedProbation===true)&&!freshSocket&&!finished&&canRetry&&!res.headersSent;
-        if (staleSocket) return attempt(targetValue,index,true,sameRetry);
+        if (staleSocket) return attempt(targetValue,index,true,sameRetry,follow);
         const reason=safeUpstreamError(err);
         if (!finished && SAME_UPSTREAM_RETRY_ERRORS.has(err.code) && retrySame()) return;
-        markFailure(route,targetValue,reason);
+        // The followed link failed before any byte: bounce the player to the sealed relay URL exactly
+        // as before, so it retries the hop itself. Never worse than not following.
+        if (follow) {
+          if (!finished && !res.headersSent) { finished=true;metricDone?.(follow.fallback.status,0,false);res.writeHead(follow.fallback.status,follow.fallback.headers);res.end(); }
+          return;
+        }
+        failMark(route,targetValue,reason);
         if (canRetry && index+1<configured.length) return attempt(configured[index+1],index+1);
         if (!finished) { finished=true;metricDone?.(502,0,true);failResponse(res,502,`Bad Gateway\n${reason}`); }
       });

@@ -77,3 +77,15 @@ test('agent snapshots contain only routes selected for that machine', () => {
   const compiled=compileAgentDesiredSnapshot({data,agentId:'agent-a',signingIdentity:identity});
   assert.deepEqual(compiled.snapshot.nodes.map(node=>node.id),['two']);
 });
+
+test('media direct mode reaches agents only when enabled, leaving existing snapshot hashes untouched', async () => {
+  const { normalizeSnapshotNodes } = await import('../src/snapshot.js');
+  const { runtimeRoutes } = await import('../src/local-agent.js');
+  const base={id:'n',alias:'n',name:'N',enabled:true,upstreams:['https://emby.example.com'],accessMode:'alias_only'};
+  assert.equal('mediaDirect' in normalizeSnapshotNodes([base])[0],false);
+  assert.equal('mediaDirect' in normalizeSnapshotNodes([{...base,mediaDirect:false}])[0],false);
+  const enabled=normalizeSnapshotNodes([{...base,mediaDirect:true}]);
+  assert.equal(enabled[0].mediaDirect,true);
+  assert.equal(runtimeRoutes(enabled)[0].mediaDirect,true);
+  assert.equal(runtimeRoutes(normalizeSnapshotNodes([base]))[0].mediaDirect,false);
+});

@@ -67,7 +67,9 @@ function normalizeNode(route) {
     upstreams,
     allowPrivate:route.allowPrivate===true,tlsVerify:route.tlsVerify!==false,
     showOnHome:route.showOnHome===true,clientProfile:clientProfile(route.clientProfile),streamRewrite:streamRewrite(route.streamRewrite),
-    speedLimitMbps:Number(route.speedLimitMbps||0),monthlyQuotaGB:Number(route.monthlyQuotaGB||0),access
+    speedLimitMbps:Number(route.speedLimitMbps||0),monthlyQuotaGB:Number(route.monthlyQuotaGB||0),access,
+    // Only present when enabled, so existing snapshots (and their hashes) are unchanged.
+    ...(route.mediaDirect===true?{mediaDirect:true}:{})
   };
 }
 
