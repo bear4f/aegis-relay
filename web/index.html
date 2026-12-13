@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>AegisRelay · Emby Gateway</title>
-  <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="STYLE_CSS">
   <link rel="stylesheet" href="HELP_CSS">
@@ -13,7 +13,7 @@
 <body>
   <section id="auth" class="auth-shell">
     <div class="auth-panel">
-      <div class="brand auth-brand"><span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l7.2 3v5.6c0 4.5-3 7.9-7.2 9.8-4.2-1.9-7.2-5.3-7.2-9.8V5.8z"/><path class="mark-play" d="M10 8.6v6.2l5.2-3.1z"/></svg></span><div><strong>AegisRelay</strong><small>Emby 反代管理面板</small></div></div>
+      <div class="brand auth-brand"><span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="10.5"/><rect class="mark-bar" x="1" y="12.6" width="30" height="6.8" rx="1.6"/></svg></span><div><strong>AegisRelay</strong><small>Emby 反代管理面板</small></div></div>
       <div id="setup" class="auth-form hidden"><h2>创建管理员</h2><p>两步验证可稍后在「个人设置」中开启。</p><label>管理员名称<input id="su-user" value="admin" autocomplete="username"></label><label>强密码<input id="su-pass" type="password" autocomplete="new-password" placeholder="至少 14 位"></label><label>Setup Token<input id="su-token" type="password" autocomplete="off" placeholder="安装程序生成的一次性令牌"></label><button id="setup-btn" class="btn primary">创建管理员</button></div>
       <div id="login" class="auth-form hidden"><h2>登录</h2><p>会话 30 分钟无操作后失效。</p><label>密码<input id="password" type="password" autocomplete="current-password"></label><label>动态验证码 <small class="label-note">未开启两步验证时留空</small><input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000"></label><button id="login-btn" class="btn primary">登录</button></div>
       <p id="gate-msg" class="error"></p>
@@ -22,7 +22,7 @@
 
   <div id="app" class="app-shell hidden">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l7.2 3v5.6c0 4.5-3 7.9-7.2 9.8-4.2-1.9-7.2-5.3-7.2-9.8V5.8z"/><path class="mark-play" d="M10 8.6v6.2l5.2-3.1z"/></svg></span><div><strong>AegisRelay</strong><small>Emby 反代面板</small></div></div>
+      <div class="brand"><span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="10.5"/><rect class="mark-bar" x="1" y="12.6" width="30" height="6.8" rx="1.6"/></svg></span><div><strong>AegisRelay</strong><small>Emby 反代面板</small></div></div>
       <nav>
         <p class="nav-group">概览</p>
         <button data-page="dashboard" class="active"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>仪表盘</button>
@@ -52,10 +52,10 @@
           <article class="metric violet"><div><small>累计请求</small><strong id="m-requests">0</strong><em id="m-active">0 个活动连接</em></div></article>
           <article class="metric amber"><div><small>代理机器</small><strong id="m-agents">0 / 0</strong><em id="m-agent-state">暂无代理机器</em></div></article>
         </div>
+        <article class="panel dashboard-node-panel"><div class="panel-head"><h3>线路图</h3><span class="muted">每条线路经代理机器接入，终点是它的 Emby 源站</span></div><div id="dashboard-nodes" class="route-map"></div></article>
         <div class="dashboard-grid"><article class="panel chart-panel"><div class="panel-head"><h3>每日流量</h3><span class="muted">最近 14 天 · 全部机器合计</span></div><div id="traffic-chart" class="bar-chart traffic-bars"></div></article><article class="panel traffic-insight-panel"><div class="panel-head"><h3>用量</h3></div><div id="traffic-insights" class="traffic-insights"></div></article></div>
         <article class="panel quality-panel"><div class="panel-head"><h3>播放质量</h3><span class="muted" title="主机与所有探针合计，峰值按 UTC 日重置">全部机器合计 · 峰值每日重置</span></div><div id="playback-quality" class="traffic-insights quality-grid"></div></article>
         <article class="panel machine-panel"><div class="panel-head"><h3>代理机器</h3><button data-jump="agents" class="link-btn">管理</button></div><div id="dashboard-machines" class="machine-overview"></div></article>
-        <article class="panel dashboard-node-panel"><div class="panel-head"><h3>节点</h3><button data-jump="nodes" class="link-btn">全部节点</button></div><div id="dashboard-nodes" class="mini-list"></div></article>
       </section>
 
       <section id="nodes-page" class="page hidden"><div class="section-intro"><div><p>客户端地址、备用线路与流量策略；所有节点流量均由代理全程接管。</p></div><div class="inline-actions"><button id="export-btn" class="btn ghost">导出配置</button><button id="import-btn" class="btn ghost">批量导入</button><button class="btn primary add-node"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>新增节点</button></div></div><div class="table-toolbar"><div class="table-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input id="node-search" placeholder="搜索名称、路径或标签"></div><span id="node-count" class="table-count"></span></div><article class="panel table-panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>节点</th><th>客户端地址</th><th>状态</th><th>线路</th><th style="text-align:right">操作</th></tr></thead><tbody id="node-rows"></tbody></table></div></article><div id="node-empty"></div></section>

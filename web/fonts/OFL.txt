@@ -1,4 +1,4 @@
-Inter (rsms/inter), JetBrains Mono, Noto Sans SC — all licensed under the SIL Open Font License 1.1.
+IBM Plex Sans, JetBrains Mono, Noto Sans SC — all licensed under the SIL Open Font License 1.1.
 Files taken unmodified from the @fontsource-variable npm packages.
 
 Google Inc.
