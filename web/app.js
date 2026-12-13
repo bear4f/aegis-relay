@@ -6,7 +6,7 @@ const THEME_KEY='aegis-theme';
 (function(){let t;try{t=localStorage.getItem(THEME_KEY)}catch{}if(t!=='dark'&&t!=='light')t=window.matchMedia&&matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t})();
 function toggleTheme(){const next=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=next;try{localStorage.setItem(THEME_KEY,next)}catch{}}
 const state={csrf:'',routes:[],agents:[],panelVersion:'',dashboard:null,editing:null,page:'dashboard',panelIcon:''};
-const titles={dashboard:'仪表盘',nodes:'节点管理',agents:'代理机器',traffic:'流量统计',access:'访问监控',diagnostics:'故障诊断',audit:'安全审计',notifications:'通知提醒',account:'个人设置',deployment:'部署向导'};
+const titles={dashboard:'运行概览',nodes:'节点管理',agents:'代理机器',traffic:'流量统计',access:'访问监控',diagnostics:'故障诊断',audit:'安全审计',notifications:'通知提醒',account:'个人设置',deployment:'部署向导'};
 // One-click client-identity templates for authorized upstreams. Device ID stays untouched so it remains unique per install.
 const UA_PRESETS=[
   {name:'透传（默认）',clear:true},
@@ -20,6 +20,11 @@ const UA_PRESETS=[
 
 function showLogin(message='登录已失效，请重新登录'){
   state.csrf='';
+  eventController?.abort();
+  clearTimeout(retryTimer);
+  dismissRowMenu();maskAddresses();
+  $('#action-dialog').close();
+  samples.length=0;selected=null;plot=[];
   $('#app').classList.add('hidden');
   $('#auth').classList.remove('hidden');
   $('#setup').classList.add('hidden');
@@ -45,9 +50,8 @@ function uptime(start){if(!start)return'—';let s=Math.max(0,(Date.now()-new Da
 function recentDays(daily,count=14){const rows=[];for(let ago=count-1;ago>=0;ago--){const day=new Date();day.setUTCHours(0,0,0,0);day.setUTCDate(day.getUTCDate()-ago);const key=day.toISOString().slice(0,10);rows.push({key,label:`${day.getUTCMonth()+1}/${day.getUTCDate()}`,bytes:Number(daily?.[key]||0)})}return rows}
 function showSecret(content,{eyebrow='',title='节点连接信息',description='完整节点地址和连接密码可由管理员随时再次查看。'}={}){$('#modal-eyebrow').textContent=eyebrow;$('#modal-title').textContent=title;$('#modal-description').textContent=description;$('#secret').textContent=content;$('#modal').classList.remove('hidden')}
 
-// Default mark: a transit roundel — a ring crossed by a bar.
-const BRAND_MARK='<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="10.5"/><rect class="mark-bar" x="1" y="12.6" width="30" height="6.8" rx="1.6"/></svg>';
-const DEFAULT_FAVICON='data:image/svg+xml;base64,'+btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="10.5" fill="none" stroke="#17233a" stroke-width="4.5"/><rect x="1" y="12.6" width="30" height="6.8" rx="1.6" fill="#17233a"/></svg>');
+const BRAND_MARK='<svg viewBox="0 0 32 34" aria-hidden="true"><path d="M16 2 29 7v10q-1 9-13 15Q4 26 3 17V7Z"/><path class="mark-bar" d="M9 21 16 9l7 12h-4l-3-5-3 5Z"/></svg>';
+const DEFAULT_FAVICON='data:image/svg+xml;base64,'+btoa(BRAND_MARK.replace('<svg ','<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#07956a" stroke-width="2.4" ').replace('class="mark-bar"','fill="#07956a" stroke="none"'));
 function applyPanelIcon(icon){
   state.panelIcon=String(icon||'');
   for(const el of document.querySelectorAll('.brand-mark,.hero-orbit b')){
@@ -75,21 +79,205 @@ $('#logout').onclick=async()=>{try{await call('/logout',{method:'POST',body:'{}'
 async function refreshAll(){const [routes,dashboard]=await Promise.all([call('/routes'),call('/dashboard')]);state.routes=routes.routes;state.dashboard=dashboard;renderRoutes();renderDashboard(dashboard);renderTraffic(dashboard);fillDiagnosticNodes()}
 const msText=value=>Number(value)>0?`${Math.round(Number(value))} ms`:'—';
 const rateText=(value,zero=false)=>{const v=Number(value)||0;if(!v)return zero?'0 Mbps':'—';return v>=1000?`${(v/1000).toFixed(2)} Gbps`:`${v>=100?Math.round(v):v.toFixed(1)} Mbps`;};
-function renderDashboard(data){
-  const machines=Array.isArray(data.machines)?data.machines:[],online=machines.filter(machine=>machine.status==='online'&&machine.proxyHealthy).length;
-  $('#m-nodes').textContent=state.routes.length;$('#m-running').textContent=`${state.routes.filter(r=>r.enabled).length} 个运行中`;$('#m-traffic').textContent=bytes(data.totalBytes);$('#m-month-traffic').textContent=`本月 ${bytes(data.monthBytes)}`;$('#m-requests').textContent=Number(data.totalRequests||0).toLocaleString();$('#m-active').textContent=`${data.active||0} 个活动连接`;$('#m-agents').textContent=`${online} / ${machines.length}`;$('#m-agent-state').textContent=machines.length?`${machines.length-online} 台需关注`:'暂无代理机器';
-  const days=recentDays(data.daily),max=Math.max(1,...days.map(day=>day.bytes)),today=days.at(-1)?.bytes||0,week=days.slice(-7).reduce((sum,day)=>sum+day.bytes,0),peak=days.reduce((best,day)=>day.bytes>best.bytes?day:best,days[0]);
-  $('#traffic-chart').innerHTML=days.map(day=>{const pct=day.bytes?Math.max(3,day.bytes/max*100):0;return`<div class="traffic-day${day.bytes?'':' empty'}" title="${day.key} · ${bytes(day.bytes)}"><div class="traffic-track"><i style="height:${pct}%"></i>${day.bytes?`<b class="traffic-value" style="bottom:calc(${pct}% + 6px)">${bytes(day.bytes)}</b>`:''}</div><small>${day.label}</small></div>`}).join('');
-  $('#traffic-insights').innerHTML=`<div><small>今日流量</small><strong>${bytes(today)}</strong></div><div><small>近 7 天</small><strong>${bytes(week)}</strong></div><div><small>单日峰值</small><strong>${bytes(peak?.bytes||0)}</strong><em>${peak?.label||'—'}</em></div><div><small>播放请求</small><strong>${Number(data.playbackRequests||0).toLocaleString()}</strong></div>`;
-  const q=data.perf||{};
-  $('#playback-quality').innerHTML=`<div><small>启播耗时 P50</small><strong>${msText(q.ttfbP50)}</strong><em>${q.ttfbSamples?`P90 ${msText(q.ttfbP90)} · 近 ${q.ttfbSamples} 次起播`:'暂无播放'}</em></div><div><small>实时速率</small><strong>${rateText(q.currentMbps,true)}</strong><em>${data.active||0} 个活动连接</em></div><div><small>今日峰值速率</small><strong>${rateText(q.peakMbps)}</strong><em>${q.peakAt?new Date(q.peakAt).toLocaleTimeString():'—'}</em></div><div><small>平均播放速率</small><strong>${rateText(q.avgMbps)}</strong><em>${q.avgSamples?`近 ${q.avgSamples} 个播放流`:'暂无完整播放流'}</em></div>`;
-  const statusLabel={online:'在线',stale:'连接延迟',offline:'失联',revoked:'已撤销'};
-  $('#dashboard-machines').innerHTML=machines.map(machine=>{const t=machine.telemetry,share=data.totalBytes&&t?Math.min(100,t.totalBytes/data.totalBytes*100):0,healthy=machine.status==='online'&&machine.proxyHealthy;return`<div class="machine-tile" data-status="${escapeHtml(machine.status)}"><div class="machine-title"><div><strong><i class="machine-dot ${healthy?'':'off'}"></i>${escapeHtml(machine.name)}</strong><small>${escapeHtml(machine.domain||machine.transport||'尚未设置域名')}</small></div><div class="tag-row"><span class="pill ${healthy?'on':'warn'}">${statusLabel[machine.status]||'未知'}</span><span class="pill ${machine.inSync?'info':'warn'}">${machine.inSync?'已同步':'待同步'}</span></div></div>${t?`<div class="machine-stats"><div><small>累计流量</small><strong>${bytes(t.totalBytes)}</strong></div><div><small>本月流量</small><strong>${bytes(t.monthBytes)}</strong></div><div><small>请求 / 播放</small><strong>${Number(t.totalRequests).toLocaleString()} / ${Number(t.playbackRequests).toLocaleString()}</strong></div><div><small>活动连接</small><strong>${t.active||0}</strong></div><div><small>启播 P50</small><strong>${msText(t.perf?.ttfbP50)}</strong></div><div><small>实时速率</small><strong>${rateText(t.perf?.currentMbps,true)}</strong></div><div><small>今日峰值</small><strong>${rateText(t.perf?.peakMbps)}</strong></div><div><small>平均速率</small><strong>${rateText(t.perf?.avgMbps)}</strong></div></div><div class="machine-share"><i style="width:${share}%"></i></div><small class="machine-report">占全网流量 ${share.toFixed(1)}% · 最近上报 ${machine.lastTelemetryAt?new Date(machine.lastTelemetryAt).toLocaleString():'—'}</small>`:'<div class="telemetry-missing">等待该 Agent 升级后上报流量</div>'}</div>`}).join('')||'<div class="empty-state"><p>还没有代理机器</p></div>';
-  renderRouteMap(machines);
-  unitize($('#dashboard-page'));
+
+function write(el,text){
+  if(el.textContent!==String(text))el.textContent=text;
+}
+function figure(id,value){
+  const el=$(id);
+  if(el.dataset.figure===value)return;
+  el.dataset.figure=value;
+  const m=/^([\d.,]+)\s(.+)$/.exec(value);
+  el.textContent=m?m[1]:value;
+  if(m){
+    const unit=document.createElement('span');
+    unit.className='unit';
+    unit.textContent=m[2];
+    el.append(unit);
+  }
 }
 
-// Every node is drawn as a metro line: its stations are the machines that serve it, its terminus is the Emby origin.
+// Samples are local to the current session. Never fill a gap with invented data.
+const samples=[],windowMs=300000;
+const rateBox=$('#rate-chart'),cursor=rateBox.querySelector('.cursor-dot');
+const guide=rateBox.querySelector('.cross'),tooltip=rateBox.querySelector('.chart-tip');
+let plot=[],selected=null;
+function recordRate(value){
+  const now=Date.now();
+  if(samples.length&&now<samples.at(-1).at)samples.length=0;
+  while(samples.length&&samples[0].at<now-windowMs)samples.shift();
+  if(samples.length&&now-samples.at(-1).at<500)samples.pop();
+  samples.push({at:now,value});
+  // Keep the inspected time and trace fixed, while the live counter keeps updating.
+  if(selected===null)paintRate();
+}
+function paintRate(){
+  if(!samples.length)return;
+  const end=samples.at(-1).at,peak=Math.max(...samples.map(s=>s.value));
+  write($('#rate-peak'),'峰值 '+rateText(peak,true));
+  plot=samples.map(s=>({...s,x:100*(1-(end-s.at)/windowMs),y:96-84*s.value/Math.max(1,peak)}));
+  let line='',area='',start;
+  plot.forEach(({x,y,at},i)=>{
+    const move=!i||at-plot[i-1].at>30000;
+    if(move)start=x*6;
+    const command=(move?'M':'L')+(x*6).toFixed(2)+' '+y.toFixed(2);
+    line+=command;
+    area+=command;
+    if(!plot[i+1]||plot[i+1].at-at>30000)area+='V100H'+start+'Z';
+  });
+  $('#rate-line').setAttribute('d',line);
+  $('#rate-fill').setAttribute('d',area);
+  const axis=$('#rate-axis');
+  for(let i=0;i<=5;i++){
+    const label=axis.children[i]||axis.appendChild(document.createElement('span'));
+    write(label,new Date(end-(5-i)*60000).toTimeString().slice(0,5));
+  }
+  rateBox.setAttribute('aria-valuemax',plot.length-1);
+  inspectSample(plot.length-1,false);
+}
+function inspectSample(i,inspect=true){
+  if(!plot.length)return;
+  const {x,y,at,value}=plot[i];
+  selected=inspect?i:null;
+  cursor.hidden=false;
+  cursor.style.left=x+'%';
+  cursor.style.top=y+'%';
+  guide.hidden=tooltip.hidden=!inspect;
+  const time=new Date(at).toTimeString().slice(0,8);
+  const label=time+' · '+value.toFixed(1)+' Mbps';
+  rateBox.setAttribute('aria-valuenow',i);
+  rateBox.setAttribute('aria-valuetext',label);
+  if(!inspect)return;
+  guide.style.setProperty('--x',x+'%');
+  guide.style.setProperty('--y',y+'%');
+  write(tooltip,label);
+  const w=tooltip.offsetWidth;
+  tooltip.style.left=Math.max(0,Math.min(rateBox.clientWidth-w,x*rateBox.clientWidth/100-w/2))+'px';
+}
+function stopInspection(){
+  if(selected!==null){selected=null;paintRate()}
+}
+rateBox.onpointerdown=rateBox.onpointermove=e=>{
+  if(!plot.length)return;
+  const box=rateBox.getBoundingClientRect(),x=100*(e.clientX-box.left)/box.width;
+  inspectSample(plot.reduce((best,p,i)=>Math.abs(p.x-x)<Math.abs(plot[best].x-x)?i:best,0));
+};
+rateBox.onpointerleave=e=>{if(e.pointerType==='mouse')stopInspection()};
+rateBox.onpointercancel=rateBox.onblur=stopInspection;
+rateBox.onfocus=()=>{if(rateBox.matches(':focus-visible'))inspectSample(plot.length-1)};
+rateBox.onkeydown=e=>{
+  if(e.key==='Escape')return stopInspection();
+  const end=plot.length-1,i=selected??end;
+  const choices={ArrowLeft:i-1,ArrowRight:i+1,ArrowUp:i+1,ArrowDown:i-1,Home:0,End:end};
+  if(Object.hasOwn(choices,e.key)){e.preventDefault();inspectSample(Math.max(0,Math.min(end,choices[e.key])))}
+};
+
+function positionBar(button){
+  const tip=button.querySelector('.tooltip');
+  const rect=button.getBoundingClientRect(),chart=button.parentElement.getBoundingClientRect();
+  const half=tip.offsetWidth/2;
+  const x=Math.min(chart.right-rect.left-half,Math.max(chart.left-rect.left+half,rect.width/2));
+  tip.style.setProperty('--tip-x',x+'px');
+}
+new ResizeObserver(()=>{
+  for(const bar of $$('#traffic-chart button:is(:hover,:focus)'))positionBar(bar);
+}).observe($('#traffic-chart'));
+function dailyChart(days){
+  const chart=$('#traffic-chart'),peak=days.reduce((a,b)=>a.bytes>b.bytes?a:b);
+  const sum=days.slice(-7).reduce((s,d)=>s+d.bytes,0);
+  const totals=$('#traffic-insights');
+  ['今日 '+bytes(days.at(-1).bytes),'近 7 天 '+bytes(sum),'单日峰值 '+bytes(peak.bytes)+(peak.bytes?' · '+peak.label:'')].forEach((v,i)=>{
+    write(totals.children[i]||totals.appendChild(document.createElement('span')),v);
+  });
+  if(!chart.children.length){
+    chart.innerHTML='<i><em></em></i>'.repeat(3)+days.map(()=>'<button class="traffic-day"><span class="traffic-track"></span><small></small><span class="tooltip"></span></button>').join('');
+    for(const bar of chart.querySelectorAll('button')){
+      bar.onfocus=bar.onpointerenter=bar.onclick=()=>positionBar(bar);
+    }
+  }
+  const scale=10**Math.floor(Math.log10(peak.bytes||1));
+  const upper=Math.max(2,scale*[1,1.2,1.5,2,2.5,3,4,5,6,8,10].find(v=>scale*v>=peak.bytes));
+  chart.querySelectorAll('em').forEach((tick,i)=>write(tick,i===2?'0':bytes(Math.round(upper/(i+1)))));
+  chart.querySelectorAll('button').forEach((bar,i)=>{
+    const d=days[i],label=d.key+' · '+bytes(d.bytes);
+    bar.querySelector('.traffic-track').style.height=100*d.bytes/upper+'%';
+    write(bar.querySelector('small'),d.label);
+    write(bar.querySelector('.tooltip'),label);
+    bar.setAttribute('aria-label',label);
+    if(bar.matches(':hover,:focus'))positionBar(bar);
+  });
+}
+const healthy=m=>m.status==='online'&&m.proxyHealthy===true;
+function machineState(m){
+  if(m.status==='online')return m.proxyHealthy?'在线':'代理异常';
+  return ({stale:'连接延迟',offline:'失联',revoked:'已撤销'})[m.status]||'未知';
+}
+function renderDashboard(data){
+  const machines=data.machines||[],online=machines.filter(healthy).length;
+  const days=recentDays(data.daily),q=data.perf||{};
+  // The aggregate includes previous reports from offline agents. Ignore them for live counters.
+  const current=machines.filter(healthy).map(m=>m.telemetry).filter(Boolean);
+  const rate=machines.length?current.reduce((s,t)=>s+(t.perf?.currentMbps||0),0):q.currentMbps||0;
+  const active=machines.length?current.reduce((s,t)=>s+(t.active||0),0):data.active||0;
+  const available=!machines.length||current.length>0;
+  write($('#m-running'),`配置 · ${state.routes.filter(r=>r.enabled).length} 个运行中`);
+  write($('#m-nodes'),state.routes.length);
+  write($('#m-active'),available?active:'—');
+  write($('#m-requests'),Number(data.totalRequests||0).toLocaleString());
+  write($('#m-playback'),Number(data.playbackRequests||0).toLocaleString());
+  write($('#m-month-traffic'),'本月 '+bytes(data.monthBytes));
+  write($('#m-agent-state'),!machines.length?'暂无代理机器':online===machines.length?'全部正常':(machines.length-online)+' 台需关注');
+  $('#m-agent-state').classList.toggle('attention',machines.length>online);
+  write($('#m-p90'),q.ttfbSamples?'P90 '+msText(q.ttfbP90):'暂无播放');
+  write($('#peak-time'),q.peakAt?new Date(q.peakAt).toLocaleTimeString():'—');
+  write($('#avg-samples'),q.avgSamples?'近 '+q.avgSamples+' 个播放流':'暂无完整播放流');
+  write($('#ttfb-samples'),q.ttfbSamples?'近 '+q.ttfbSamples+' 次起播':'暂无播放');
+  figure('#m-agents',online+' / '+machines.length);
+  figure('#m-traffic',bytes(data.totalBytes));
+  figure('#m-today',bytes(days.at(-1).bytes));
+  figure('#m-ttfb',msText(q.ttfbP50));
+  figure('#p90-time',msText(q.ttfbP90));
+  figure('#peak-rate',rateText(q.peakMbps));
+  figure('#avg-rate',rateText(q.avgMbps));
+  figure('#current-rate',available?rateText(rate,true):'—');
+  if(available)recordRate(rate);
+  dailyChart(days);
+  renderMachines(machines,data);
+  renderRouteMap(machines);
+  updateDeployment();
+}
+function renderMachines(machines,data){
+  const host=$('#dashboard-machines');
+  if(!machines.length){write(host,'还没有代理机器');return}
+  const labels=['累计流量','本月流量','请求 / 播放','活动连接','启播 P50','实时速率','今日峰值','平均速率'];
+  if(host.children.length!==machines.length){
+    host.innerHTML=machines.map(()=>`<div class="machine-tile">
+      <div class="machine-title"><div><strong></strong><small></small></div><div class="tag-row"><span></span><span></span></div></div>
+      <div class="machine-stats">${labels.map(l=>'<div><small>'+l+'</small><strong></strong></div>').join('')}</div>
+      <div class="machine-share"><i></i></div><small class="machine-report"></small></div>`).join('');
+  }
+  machines.forEach((machine,i)=>{
+    const el=host.children[i],t=machine.telemetry,ok=healthy(machine);
+    const share=data.totalBytes&&t?Math.min(100,t.totalBytes/data.totalBytes*100):0;
+    el.dataset.status=machine.status;
+    write(el.querySelector('strong'),machine.name);
+    write(el.querySelector('small'),machine.domain||machine.transport||'尚未设置域名');
+    const [status,sync]=el.querySelectorAll('.tag-row span');
+    status.className='pill '+(ok?'on':'warn');
+    sync.className='pill '+(machine.inSync?'info':'warn');
+    write(status,machineState(machine));
+    write(sync,machine.inSync?'已同步':'待同步');
+    el.querySelector('.machine-stats').hidden=!t;
+    if(t){
+      const values=[bytes(t.totalBytes),bytes(t.monthBytes),t.totalRequests.toLocaleString()+' / '+t.playbackRequests.toLocaleString(),ok?t.active:'—',msText(t.perf?.ttfbP50),ok?rateText(t.perf?.currentMbps,true):'—',rateText(t.perf?.peakMbps),rateText(t.perf?.avgMbps)];
+      el.querySelectorAll('.machine-stats strong').forEach((v,k)=>write(v,values[k]));
+    }
+    el.querySelector('.machine-share i').style.width=share+'%';
+    write(el.querySelector('.machine-report'),t?'占全网流量 '+share.toFixed(1)+'% · 最近上报 '+(machine.lastTelemetryAt?new Date(machine.lastTelemetryAt).toLocaleString():'—'):'等待该 Agent 升级后上报流量');
+  });
+}
+
+
 const LINE_COLORS=8;
 function lineStyle(route){const i=Math.max(0,state.routes.findIndex(r=>r.id===route.id));return`--lc:var(--l${i%LINE_COLORS+1})`}
 // Badge code: first four letters of the short path; when two lines share them (younopro/younoplus),
@@ -97,33 +285,345 @@ function lineStyle(route){const i=Math.max(0,state.routes.findIndex(r=>r.id===ro
 function badgeCode(route){const clean=r=>String(r.alias||'').replace(/[^A-Za-z0-9]/g,'').toUpperCase(),a=clean(route);if(!a)return String(route.name||'?').slice(0,2);const taken=new Set(state.routes.filter(r=>r.id!==route.id).map(r=>clean(r).slice(0,4)));for(const c of [a.slice(0,4),a.slice(0,3)+a.slice(-1),a.slice(0,2)+a.slice(-2),a.slice(0,1)+a.slice(-3)])if(!taken.has(c))return c;return a.slice(0,4)}
 function lineBadge(route){const code=badgeCode(route);return`<span class="line-badge${route.enabled?'':' off'}" style="${lineStyle(route)}">${escapeHtml(code)}</span>`}
 function originHost(route){try{return new URL(route.upstreams[0]).host}catch{return'源站'}}
-function renderRouteMap(machines){
-  const routes=state.routes,host=$('#dashboard-nodes');
-  if(!routes.length){host.removeAttribute('style');host.innerHTML='<div class="empty-state"><p>还没有节点。新增一个节点后，它会在这里显示为一条线路。</p></div>';return}
-  // Stations are shared columns: a machine's name is printed once in the header and every line that
-  // stops there gets a dot in that column, like a strip map, instead of repeating names on every row.
-  const stations=machines.filter(m=>routes.some(r=>(m.routeIds||[]).includes(r.id))),up=m=>m.status==='online'&&m.proxyHealthy!==false;
-  host.style.setProperty('--stations',Math.max(1,stations.length));
-  const head=`<div class="rm-row rm-header"><span class="rm-head">线路</span><div class="rm-grid">${stations.map(m=>`<span class="rm-label${up(m)?'':' down'}" title="${escapeHtml(m.name)}${up(m)?'':'（离线或代理异常）'}">${escapeHtml(m.name)}</span>`).join('')||'<span class="rm-label">尚未部署到代理机器</span>'}<span></span></div><span class="rm-head">源站</span><span class="rm-head r">本月</span></div>`;
-  const rows=routes.map(r=>{
-    const serving=stations.filter(m=>(m.routeIds||[]).includes(r.id)),tele=serving.flatMap(m=>(m.telemetry?.nodes||[]).filter(n=>n.id===r.id));
-    const month=tele.reduce((sum,n)=>sum+Number(n.monthBytes||0),0),active=tele.reduce((sum,n)=>sum+Number(n.active||0),0),origin=originHost(r);
-    const cells=stations.map(m=>serving.includes(m)&&r.enabled?`<span class="rm-cell"><i class="rm-dot${up(m)?'':' down'}" title="${escapeHtml(m.name)}"></i></span>`:'<span class="rm-cell"></span>').join('')||'<span class="rm-cell"></span>';
-    return`<div class="rm-row"><div class="rm-name">${lineBadge(r)}<div><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/${r.enabled?'':' · 已停用'}</small></div></div><div class="rm-track${r.enabled?'':' off'}" style="${lineStyle(r)}"><span class="rm-rail"></span><div class="rm-grid">${cells}<span class="rm-cell"><i class="rm-end"></i></span></div></div><div class="rm-origin" title="${escapeHtml(origin)}"><span class="rm-via">${serving.length} 台机器 → </span>${escapeHtml(origin)}</div><div class="rm-stat"><b>${bytes(month)}</b><small${active?' class="playing"':''}>${r.enabled?(active?`${active} 在播`:'空闲'):'停运'}</small></div></div>`}).join('');
-  host.innerHTML=head+rows;
+
+const mapHost=$('#dashboard-nodes');
+const mapState={signature:'',locked:'',hover:'',matrix:false,edges:[],stations:[],buttons:new Map()};
+const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+function routeInfo(r,machines){
+  const serving=machines.filter(m=>m.routeIds?.includes(r.id));
+  const live=serving.filter(healthy);
+  const nodes=serving.map(m=>m.telemetry?.nodes?.find(n=>n.id===r.id));
+  const month=nodes.reduce((s,n)=>s+(n?.monthBytes||0),0);
+  const active=nodes.reduce((s,n,i)=>s+(healthy(serving[i])?n?.active||0:0),0);
+  let label=live.length+' 台正常';
+  if(!r.enabled)label='已停用';
+  else if(!serving.length)label='未部署';
+  else if(!live.length)label='无健康机器';
+  else if(live.length<serving.length)label='部分异常';
+  return {serving,live,month,active,label,warning:r.enabled&&(!live.length||live.length<serving.length)};
 }
-// Big figures read better with a quieter unit: "9.0 MB" -> 9.0<span class="unit">MB</span>.
-function unitize(root=document){for(const el of root.querySelectorAll('.metric strong,.traffic-insights strong')){const m=/^([\d.,]+)\s([A-Za-z]+)$/.exec(el.textContent.trim());if(m)el.innerHTML=`${m[1]}<span class="unit">${m[2]}</span>`}}
+function updateDeployment(){
+  for(const row of $('#node-rows').rows){
+    const r=state.routes.find(r=>r.id===row.dataset.id);
+    if(!r)continue;
+    const info=routeInfo(r,state.dashboard.machines||[]);
+    const label=row.querySelector('.deployment-state');
+    write(label,info.label);
+    label.classList.toggle('attention',info.warning);
+  }
+}
+function endpoint(key,name,sub){
+  const el=document.createElement('button');
+  el.className='endpoint '+(key.startsWith('m:')?'station':'source');
+  el.innerHTML='<span class="endpoint-name"><b></b><small></small></span><span class="endpoint-stat"></span>';
+  write(el.querySelector('b'),name);
+  write(el.querySelector('small'),sub);
+  el.title=name;
+  mapState.buttons.set(key,el);
+  el.onclick=()=>{mapState.locked=key===mapState.locked?'':key;mapState.hover='';highlightLines()};
+  el.onpointerenter=e=>{
+    if(e.pointerType!=='touch'&&!mapState.locked){mapState.hover=key;highlightLines()}
+  };
+  el.onfocus=()=>{if(!mapState.locked&&el.matches(':focus-visible')){mapState.hover=key;highlightLines()}};
+  el.onpointerleave=el.onblur=()=>{if(mapState.hover===key){mapState.hover='';highlightLines()}};
+  return el;
+}
+function highlightLines(){
+  const key=mapState.locked||mapState.hover,keep=new Set([key]);
+  for(const e of mapState.edges){
+    const bright=!key||e.from===key||e.to===key;
+    e.group.classList.toggle('faded',!bright);
+    if(bright){keep.add(e.from);keep.add(e.to)}
+  }
+  for(const [id,el] of mapState.buttons){
+    el.classList.toggle('active',key===id);
+    el.classList.toggle('faded',!!key&&!keep.has(id));
+    el.setAttribute('aria-pressed',String(id===mapState.locked));
+  }
+  const focus=mapState.buttons.get(key),bad=mapState.stations.filter(m=>!healthy(m));
+  const hint=$('#map-hint');
+  hint.classList.toggle('attention',!focus&&!!bad.length);
+  if(focus){
+    const names=[...keep].slice(1).map(id=>mapState.buttons.get(id).title);
+    write(hint,focus.title+' · '+focus.dataset.detail+' · '+(names.join('、')||'暂无分配'));
+  }else{
+    const missing=state.routes.filter(r=>r.enabled&&!routeInfo(r,mapState.stations).live.length);
+    const issues=bad.map(m=>m.name+' '+machineState(m));
+    if(missing.length)issues.push(missing.length+' 个节点无健康机器');
+    hint.classList.toggle('attention',!!issues.length);
+    write(hint,issues.join(' · ')||(mapState.stations.length?'已分配的代理机器全部正常':'暂无部署'));
+  }
+  $('#unlock-line').hidden=!mapState.locked;
+}
+function unlockLines(){
+  mapState.locked=mapState.hover='';
+  highlightLines();
+}
+$('#unlock-line').onclick=unlockLines;
+$('#map-toggle').onclick=()=>{
+  mapState.matrix=!mapState.matrix;
+  write($('#map-toggle'),mapState.matrix?'拓扑视图':'矩阵视图');
+  renderRouteMap(state.dashboard.machines||[]);
+};
+function layoutLinks(){
+  const svg=mapHost.querySelector('.wires');
+  if(!svg||!svg.clientWidth)return;
+  const rect=svg.getBoundingClientRect(),w=rect.width;
+  const centers=new Map();
+  for(const [key,el] of mapState.buttons){
+    const b=el.getBoundingClientRect();
+    centers.set(key,b.top+b.height/2-rect.top);
+  }
+  for(const e of mapState.edges){
+    const y=centers.get(e.from)+e.start,end=centers.get(e.to)+e.end;
+    const path=`M4 ${y} H${w*.13} C${w*.49} ${y} ${w*.51} ${end} ${w*.87} ${end} H${w-4}`;
+    e.path.setAttribute('d',path);
+    e.motion.setAttribute('path',path);
+    e.first.setAttribute('cy',y);
+    e.last.setAttribute('cx',w-4);
+    e.last.setAttribute('cy',end);
+  }
+}
+new ResizeObserver(layoutLinks).observe(mapHost);
+function buildLinks(routes,stations){
+  mapHost.innerHTML='<div class="topology"><div class="lane"></div><div class="wire-box"><svg class="wires" aria-hidden="true"></svg></div><div class="lane"></div></div>';
+  const [left,right]=mapHost.querySelectorAll('.lane'),svg=mapHost.querySelector('.wires');
+  for(const m of stations)right.append(endpoint('m:'+m.id,m.name,''));
+  const offset=(index,count)=>(index-(count-1)/2)*Math.min(9,32/count);
+  for(const r of routes){
+    const from='r:'+r.id,button=endpoint(from,r.name,'/'+r.alias);
+    button.insertAdjacentHTML('afterbegin',lineBadge(r));
+    left.append(button);
+    const serving=stations.filter(m=>m.routeIds.includes(r.id));
+    serving.forEach((m,i)=>{
+      const to='m:'+m.id,ids=routes.filter(x=>m.routeIds.includes(x.id));
+      const group=document.createElementNS('http://www.w3.org/2000/svg','g');
+      group.innerHTML=`<path/><circle cx="4" r="3"/><circle r="3"/><g>
+        <circle r="6.5" opacity=".15"/><circle r="3.2" stroke="var(--surface)" stroke-width=".9"/>
+        <animateMotion repeatCount="indefinite" begin="-1.2s"/></g>`;
+      const [path,first,last,particle]=group.children;
+      mapState.edges.push({from,to,group,path,first,last,particle,motion:particle.lastElementChild,
+        start:offset(i,serving.length),end:offset(ids.indexOf(r),ids.length)});
+      svg.append(group);
+    });
+  }
+  layoutLinks();
+}
+function updateLinks(routes,stations,info){
+  const reports=new Map();
+  for(const m of stations){
+    const key='m:'+m.id,el=mapState.buttons.get(key),ok=healthy(m),label=machineState(m);
+    el.classList.toggle('bad',!ok);
+    write(el.querySelector('small'),label);
+    write(el.lastElementChild,ok&&m.telemetry?rateText(m.telemetry.perf?.currentMbps,true):'—');
+    el.dataset.detail=label+' · '+el.lastElementChild.textContent;
+    reports.set(key,{ok,nodes:new Map((m.telemetry?.nodes||[]).map(n=>['r:'+n.id,n]))});
+  }
+  routes.forEach((r,i)=>{
+    const el=mapState.buttons.get('r:'+r.id),d=info[i];
+    el.classList.toggle('attention',d.warning);
+    el.classList.toggle('off',!r.enabled);
+    write(el.lastElementChild,!r.enabled||!d.live.length?d.label:d.active+' 个连接');
+    el.dataset.detail=d.label+' · 本月 '+bytes(d.month);
+  });
+  for(const e of mapState.edges){
+    const {ok,nodes}=reports.get(e.to);
+    const off=mapState.buttons.get(e.from).classList.contains('off');
+    const v=off||!ok?0:nodes.get(e.from)?.currentMbps||0;
+    e.group.classList.toggle('bad',!ok);
+    e.group.classList.toggle('off',off);
+    e.path.style.strokeWidth=off||!ok?'1.5':Math.min(3.2,1.4+v/22).toFixed(2);
+    e.path.style.opacity=ok&&!off&&!v?'.45':'.9';
+    e.particle.style.display=v&&!reduced.matches?'':'none';
+    const dur=Math.max(1.6,4.8-v/14).toFixed(2)+'s';
+    if(e.motion.getAttribute('dur')!==dur)e.motion.setAttribute('dur',dur);
+  }
+}
+
+// Dense deployments can be inspected as station columns without exposing origins in the graph.
+function buildMatrix(routes,stations){
+  mapHost.style.setProperty('--stations',Math.max(1,stations.length));
+  const head=`<div class="rm-row rm-header"><span class="rm-head">线路</span><div class="rm-grid">${stations.map(m=>`<span class="rm-label" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span>`).join('')||'<span>暂无部署</span>'}<span></span></div><span class="rm-head">源站</span><span class="rm-head r">本月</span></div>`;
+  mapHost.innerHTML=head+routes.map(r=>`<div class="rm-row">
+    <div class="rm-name">${lineBadge(r)}<div><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}</small></div></div>
+    <div class="rm-track${r.enabled?'':' off'}" style="${lineStyle(r)}"><span class="rm-rail"></span><div class="rm-grid">
+      ${stations.map((m,i)=>`<span class="rm-cell">${r.enabled&&m.routeIds.includes(r.id)?`<i class="rm-dot" data-index="${i}"></i>`:''}</span>`).join('')||'<span></span>'}
+      <span class="rm-cell"><i class="rm-end"></i></span></div></div>
+    <div class="rm-origin" title="${escapeHtml(originHost(r))}">${escapeHtml(originHost(r))}</div>
+    <div class="rm-stat"><b></b><small></small></div></div>`).join('');
+}
+function renderRouteMap(machines){
+  const routes=state.routes,stations=machines.filter(m=>routes.some(r=>m.routeIds?.includes(r.id)));
+  mapState.stations=stations;
+  const signature=JSON.stringify([mapState.matrix,routes.map(r=>[r.id,r.alias,r.name,r.enabled,originHost(r)]),stations.map(m=>[m.id,m.name,m.routeIds])]);
+  if(signature!==mapState.signature){
+    mapState.signature=signature;
+    mapState.edges=[];mapState.buttons.clear();mapState.hover='';
+    if(!routes.length)mapHost.innerHTML='<div class="empty-state">还没有节点。新增一个节点后即可查看线路。</div>';
+    else if(mapState.matrix)buildMatrix(routes,stations);
+    else buildLinks(routes,stations);
+    if(!mapState.buttons.has(mapState.locked))mapState.locked='';
+  }
+  const info=routes.map(r=>routeInfo(r,stations));
+  if(mapState.matrix){
+    mapHost.querySelectorAll('.rm-label').forEach((el,i)=>el.classList.toggle('down',!healthy(stations[i])));
+    mapHost.querySelectorAll('.rm-dot').forEach(el=>{
+      const m=stations[el.dataset.index];
+      el.classList.toggle('down',!healthy(m));
+      el.title=m.name+' · '+machineState(m);
+    });
+    mapHost.querySelectorAll('.rm-stat').forEach((el,i)=>{
+      write(el.firstElementChild,bytes(info[i].month));
+      write(el.lastElementChild,info[i].active?info[i].active+' 个连接':info[i].label);
+    });
+  }else if(routes.length)updateLinks(routes,stations,info);
+  highlightLines();
+}
+
+
 function renderPresets(){const host=$('#profile-presets');if(!host)return;host.innerHTML=UA_PRESETS.map((p,i)=>`<button type="button" class="preset-chip" data-i="${i}">${escapeHtml(p.name)}</button>`).join('');host.querySelectorAll('.preset-chip').forEach(chip=>chip.onclick=()=>applyPreset(UA_PRESETS[+chip.dataset.i]))}
 function applyPreset(p){if(p.clear){$('#profile-enabled').checked=false;for(const id of ['#profile-ua','#profile-client','#profile-device'])setValue(id,'')}else{$('#profile-enabled').checked=true;setValue('#profile-ua',p.userAgent||'');setValue('#profile-client',p.client||'');setValue('#profile-device',p.deviceName||'')}markActivePreset()}
 function markActivePreset(){const ua=value('#profile-ua'),host=$('#profile-presets');if(!host)return;host.querySelectorAll('.preset-chip').forEach(chip=>{const p=UA_PRESETS[+chip.dataset.i];chip.classList.toggle('active',!p.clear&&!!ua&&p.userAgent===ua)})}
 async function testConnection(route,row){const btn=row.querySelector('.test-node');btn.disabled=true;btn.classList.remove('good','warn','bad');btn.textContent='测试中…';try{const d=await call(`/diagnostics/${route.id}`);const p=(d.main||[])[0]||{},lat=Number(p.latencyMs),cls=!p.online?'bad':lat<300?'good':lat<800?'warn':'bad';btn.classList.add(cls);btn.textContent=p.online?(isFinite(lat)?lat+' ms':'在线'):'失败';toast(p.online?`${route.name} 在线 · ${isFinite(lat)?lat+' ms':'—'} · HTTP ${p.status||'—'}${p.embyVersion?` · Emby ${p.embyVersion}`:''}`:`${route.name} 连接失败${p.error?' · '+p.error:''}`,!p.online)}catch(e){btn.classList.add('bad');btn.textContent='失败';toast(e.message,true)}finally{btn.disabled=false}}
 function credentialText(route,data){const origin=String(data.publicBaseUrl||location.origin).replace(/\/$/,'');const full=`${origin}${data.clientPath}`;return data.accessKey?`客户端服务器地址（复制这一整行）\n${full}\n\n地址保护码（已经包含在上面的地址中，无需单独填写）\n${data.accessKey}\n\n在 Emby 客户端添加服务器时，只需粘贴完整服务器地址。`:`客户端服务器地址（复制这一整行）\n${full}\n\n此节点没有启用连接密码，知道地址的人都可以访问。`}
-function askConnectionKey(){return prompt('输入新的连接密码（8–64 位字母、数字、下划线或连字符）。留空将安全随机生成；点击取消则不更换。','')}
-async function viewCredentials(route){try{const data=await call(`/routes/${route.id}/credentials`);if(!data.available){if(!confirm('这个节点由旧版本创建，当时没有保存可恢复的连接密码。是否现在更换密码？更换后旧客户端地址会立即失效。'))return;const custom=askConnectionKey();if(custom===null)return;const rotated=await call(`/routes/${route.id}/rotate-key`,{method:'POST',body:JSON.stringify({accessKey:custom})});showSecret(credentialText(route,rotated));return}showSecret(credentialText(route,data))}catch(e){toast(e.message,true)}}
+
+const pop=$('#row-pop');
+let anchor=null;
+function dismissRowMenu(focus=false){
+  if(!anchor)return;
+  const prev=anchor;
+  anchor=null;
+  prev.setAttribute('aria-expanded','false');
+  pop.hidden=true;
+  pop.replaceChildren();
+  if(focus&&prev.isConnected)prev.focus({preventScroll:true});
+}
+function placeRowMenu(){
+  if(!anchor)return;
+  const r=anchor.getBoundingClientRect(),w=pop.offsetWidth,h=pop.offsetHeight;
+  const lower=$('#bottom-nav').getBoundingClientRect().top||innerHeight;
+  if(!anchor.isConnected||r.bottom<$('.topbar').offsetHeight||r.top>lower)return dismissRowMenu();
+  const top=r.bottom+h+10<=lower?r.bottom+5:r.top-5-h;
+  pop.style.left=Math.max(8,Math.min(innerWidth-w-8,r.right-w))+'px';
+  pop.style.top=Math.max(8,Math.min(lower-h-8,top))+'px';
+}
+function openRowMenu(b,r){
+  if(anchor===b)return dismissRowMenu(true);
+  dismissRowMenu();
+  anchor=b;
+  b.setAttribute('aria-expanded','true');
+  function option(name,label,run){
+    const item=document.createElement('button');
+    item.className=name;
+    item.setAttribute('role','menuitem');
+    item.textContent=label;
+    item.onclick=async()=>{
+      dismissRowMenu(true);
+      try{await run()}catch(e){toast(e.message,true)}
+    };
+    pop.append(item);
+  }
+  option('edit-node','编辑节点',()=>openDrawer(r));
+  option('toggle-node',r.enabled?'停用节点':'启用节点',async()=>{
+    if(!r.enabled||await confirmAction(`确认停用“${r.name}”？客户端将无法通过该节点连接。`))await patchRoute(r,{enabled:!r.enabled});
+  });
+  if(r.accessMode!=='alias_only')option('rotate-node','更换密码',async()=>{
+    if(!await confirmAction('更换连接密码后，所有使用旧地址的客户端会立即失效。确认继续吗？'))return;
+    const custom=await askConnectionKey();
+    if(custom===null)return;
+    const x=await call(`/routes/${r.id}/rotate-key`,{method:'POST',body:JSON.stringify({accessKey:custom})});
+    maskAddresses();
+    showSecret(credentialText(r,x));
+  });
+  if(r.reminderDays)option('reminder-node','已保号',async()=>{
+    await call(`/routes/${r.id}/reminder-complete`,{method:'POST',body:'{}'});
+    toast('维护提醒周期已重新开始');
+    await refreshAll();
+  });
+  option('delete-node danger','删除节点',async()=>{
+    if(!await confirmAction(`确认删除“${r.name}”？`))return;
+    await call(`/routes/${r.id}`,{method:'DELETE'});
+    toast('节点已删除');
+    await refreshAll();
+  });
+  pop.hidden=false;
+  placeRowMenu();
+  pop.firstElementChild?.focus({preventScroll:true});
+}
+for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{
+  if(anchor&&!pop.contains(e.target)&&!anchor.contains(e.target))dismissRowMenu();
+});
+document.addEventListener('keydown',e=>{
+  if(anchor){
+    if(e.key==='Escape'){e.preventDefault();dismissRowMenu(true);return}
+    if(e.key==='Tab'){dismissRowMenu(true);return}
+    const list=[...pop.querySelectorAll('button:not(:disabled)')],i=list.indexOf(document.activeElement);
+    const j={ArrowDown:(i+1)%list.length,ArrowUp:(i+list.length-1)%list.length,Home:0,End:list.length-1}[e.key];
+    if(Number.isInteger(j)){e.preventDefault();list[j].focus()}
+  }else if(e.key==='Escape'&&!document.querySelector('dialog[open]')){
+    if(!$('#mobile-menu').classList.contains('hidden'))closeMenu();
+    else if(state.page==='dashboard'&&mapState.locked)unlockLines();
+  }
+});
+window.addEventListener('scroll',placeRowMenu,true);
+window.addEventListener('resize',placeRowMenu);
+function confirmAction(message,input=false){
+  const dialog=$('#action-dialog'),field=$('#action-input');
+  write($('#action-description'),message);
+  write($('#action-title'),input?'更换连接密码':'确认操作');
+  field.hidden=!input;
+  field.disabled=!input;
+  field.value='';
+  dialog.returnValue='';
+  dialog.showModal();
+  (input?field:$('#action-cancel')).focus();
+  return new Promise(resolve=>{
+    dialog.onclose=()=>{
+      const ok=dialog.returnValue==='ok';
+      const result=input?(ok?field.value:null):ok;
+      field.value='';
+      resolve(result);
+    };
+  });
+}
+function askConnectionKey(){
+  return confirmAction('输入新的连接密码（8–64 位字母、数字、下划线或连字符）。留空将安全随机生成。',true);
+}
+function maskAddress(el){
+  clearTimeout(el.maskTimer);
+  el.dataset.shown='';
+  write(el,ADDR_MASK);
+  el.parentElement.classList.remove('shown');
+  el.nextElementSibling.setAttribute('aria-pressed','false');
+}
+function maskAddresses(){
+  $$('.addr-text').forEach(maskAddress);
+}
+async function revealAddress(row,route){
+  const el=row.querySelector('.addr-text');
+  if(el.dataset.shown)return maskAddress(el);
+  el.dataset.shown='pending';
+  write(el,'加载中…');
+  try{
+    const url=await nodeUrl(route);
+    if(!el.isConnected||!el.dataset.shown||document.hidden||state.page!=='nodes')return;
+    write(el,url);
+    el.dataset.shown='1';
+    el.parentElement.classList.add('shown');
+    el.nextElementSibling.setAttribute('aria-pressed','true');
+    el.maskTimer=setTimeout(()=>maskAddress(el),15000);
+  }catch(e){maskAddress(el);toast(e.message,true)}
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){dismissRowMenu();maskAddresses()}
+});
+
+
+$('#action-cancel').onclick=()=>$('#action-dialog').close();
+async function viewCredentials(route){try{const data=await call(`/routes/${route.id}/credentials`);if(!data.available){if(!await confirmAction('这个节点由旧版本创建，当时没有保存可恢复的连接密码。是否现在更换密码？更换后旧客户端地址会立即失效。'))return;const custom=await askConnectionKey();if(custom===null)return;const rotated=await call(`/routes/${route.id}/rotate-key`,{method:'POST',body:JSON.stringify({accessKey:custom})});showSecret(credentialText(route,rotated));return}showSecret(credentialText(route,data))}catch(e){toast(e.message,true)}}
 const ADDR_MASK='••••••••••••••••••';
-async function nodeUrl(r){if(r._url)return r._url;const d=await call(`/routes/${r.id}/credentials`);if(!d.available)throw new Error('该节点由旧版本创建，未保存可恢复的地址，请先“更换密码”。');r._url=String(d.publicBaseUrl||location.origin).replace(/\/$/,'')+d.clientPath;return r._url}
-function statusPills(r){const pills=[`<span class="pill ${r.enabled?'on':'off'}">${r.enabled?'运行中':'已停用'}</span>`,`<span class="pill ${r.accessMode==='key'?'lock':'off'}">${r.accessMode==='key'?'密钥':'公开'}</span>`];if(r.clientProfile&&r.clientProfile.enabled)pills.push(`<span class="pill disguise">伪装${r.clientProfile.client?'：'+escapeHtml(r.clientProfile.client):''}</span>`);if(r.streamRewrite&&r.streamRewrite.enabled)pills.push(`<span class="pill split">分离推流</span>`);const dn=state.dashboard&&state.dashboard.nodes&&state.dashboard.nodes.find(n=>n.id===r.id);if(dn&&dn.suspicious)pills.push(`<span class="pill danger" title="30 天内不同设备 ${dn.distinctDevices} 超过阈值（动态 IP 不计入）">⚠ 疑似被分发</span>`);return pills.concat(r.tags.map(t=>`<span class="tag">${escapeHtml(t)}</span>`)).join('')}
+async function nodeUrl(r){const d=await call(`/routes/${r.id}/credentials`);if(!d.available)throw new Error('该节点由旧版本创建，未保存可恢复的地址，请先“更换密码”。');return String(d.publicBaseUrl||location.origin).replace(/\/$/,'')+d.clientPath}
+function statusPills(r){const pills=[`<span class="pill ${r.enabled?'on':'off'}">${r.enabled?'已启用':'已停用'}</span>`,`<span class="pill ${r.accessMode==='key'?'lock':'off'}">${r.accessMode==='key'?'密钥':'公开'}</span>`];if(r.clientProfile&&r.clientProfile.enabled)pills.push(`<span class="pill disguise">伪装${r.clientProfile.client?'：'+escapeHtml(r.clientProfile.client):''}</span>`);if(r.mediaDirect)pills.push('<span class="pill">视频直连</span>');if(r.streamRewrite&&r.streamRewrite.enabled)pills.push(`<span class="pill split">分离推流</span>`);const dn=state.dashboard&&state.dashboard.nodes&&state.dashboard.nodes.find(n=>n.id===r.id);if(dn&&dn.suspicious)pills.push(`<span class="pill danger" title="30 天内不同设备 ${dn.distinctDevices} 超过阈值（动态 IP 不计入）">⚠ 疑似被分发</span>`);return pills.concat(r.tags.map(t=>`<span class="tag">${escapeHtml(t)}</span>`)).join('')}
 const EYE_SVG='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
 function routeMatches(r,q){if(!q)return true;const hay=`${r.name} ${r.alias} ${(r.tags||[]).join(' ')}`.toLowerCase();return hay.includes(q)}
 let dragRouteId=null;
@@ -163,33 +663,65 @@ function bindRowDrag(row,route){
   });
 }
 function renderRoutes(){
+  dismissRowMenu();
   const q=(($('#node-search')||{}).value||'').trim().toLowerCase();
   const visible=state.routes.filter(r=>routeMatches(r,q));
   const body=$('#node-rows'),empty=$('#node-empty'),count=$('#node-count');
   if(count)count.innerHTML=state.routes.length?`共 <b>${state.routes.length}</b> 个节点${q?` · 匹配 <b>${visible.length}</b>`:''}`:'';
   body.innerHTML=visible.map(r=>`<tr data-id="${r.id}">
-    <td><div class="cell-name"><span class="drag-handle" title="${q?'搜索时无法拖动排序':'拖动调整顺序'}" ${q?'':'draggable="true"'}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><button class="star ${r.favorite?'on':''}" title="置顶">${r.favorite?'★':'☆'}</button>${lineBadge(r)}<div style="min-width:0"><strong>${escapeHtml(r.name)}</strong><span class="node-path">/${escapeHtml(r.alias)}/${r.accessMode==='key'?'••••••/':''}</span></div></div></td>
-    <td><div class="cell-addr"><code class="addr-text">${ADDR_MASK}</code><button class="icon-btn addr-reveal" title="显示 / 隐藏完整地址">${EYE_SVG}</button><button class="btn ghost addr-copy">复制</button></div></td>
-    <td><div class="cell-pills">${statusPills(r)}</div></td>
+    <td><div class="cell-name"><span class="drag-handle" title="${q?'搜索时无法拖动排序':'拖动调整顺序'}" ${q?'':'draggable="true"'}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><button class="star ${r.favorite?'on':''}" title="置顶">${r.favorite?'★':'☆'}</button>${lineBadge(r)}<div style="min-width:0"><button class="text-btn edit-node">${escapeHtml(r.name)}</button><span class="node-path">/${escapeHtml(r.alias)}/${r.accessMode==='key'?'••••••/':''}</span></div></div></td>
+    <td><div class="cell-addr"><code class="addr-text">${ADDR_MASK}</code><button class="icon-btn addr-reveal" aria-pressed="false" aria-label="显示或隐藏完整地址" title="显示 / 隐藏完整地址">${EYE_SVG}</button></div></td>
+    <td><span class="deployment-state"></span><div class="cell-pills">${statusPills(r)}</div></td>
     <td class="cell-lines"><small class="muted">${r.upstreams.length} 上游${r.streamRewrite&&r.streamRewrite.enabled?' · 分离推流':''}${r.mediaDirect?' · 视频直连':''}<br>${r.speedLimitMbps?`${r.speedLimitMbps} Mbps`:'不限速'}</small></td>
-    <td><div class="row-actions"><button class="btn ghost test-node">测试</button><button class="btn ghost edit-node">编辑</button><button class="btn ghost toggle-node">${r.enabled?'停用':'启用'}</button><button class="btn ghost rotate-node" ${r.accessMode==='alias_only'?'disabled':''}>密码</button>${r.reminderDays?'<button class="btn ghost reminder-node">已保号</button>':''}<button class="btn ghost danger delete-node">删除</button></div></td>
+    <td><div class="row-actions">
+      <button class="btn addr-copy"><svg viewBox="0 0 24 24"><path d="M9 8h11v13H9zM5 16H3V3h11v2"/></svg>复制地址</button>
+      <button class="btn ghost test-node">测试</button>
+      <button class="icon-btn more-node" aria-label="更多节点操作" aria-expanded="false" aria-haspopup="menu" aria-controls="row-pop">•••</button>
+    </div></td>
   </tr>`).join('');
   empty.innerHTML=state.routes.length?(visible.length?'':'<article class="panel empty-state"><h3>没有匹配的节点</h3><p>试着清空搜索条件。</p></article>'):'<article class="panel empty-state"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg><h3>创建第一个 Emby 节点</h3><p>只需填写名称、短路径和上游地址。</p></article>';
   body.querySelectorAll('tr').forEach(row=>{const r=state.routes.find(x=>x.id===row.dataset.id);if(!r)return;
     bindRowDrag(row,r);row.querySelector('.test-node').onclick=()=>testConnection(r,row);
     row.querySelector('.addr-copy').onclick=async()=>{try{await navigator.clipboard.writeText(await nodeUrl(r));toast('客户端地址已复制')}catch(e){toast(e.message,true)}};
-    row.querySelector('.addr-reveal').onclick=async()=>{const el=row.querySelector('.addr-text'),wrap=row.querySelector('.cell-addr');if(el.dataset.shown){el.textContent=ADDR_MASK;el.dataset.shown='';wrap.classList.remove('shown')}else{el.textContent='加载中…';try{el.textContent=await nodeUrl(r);el.dataset.shown='1';wrap.classList.add('shown')}catch(e){el.textContent=ADDR_MASK;toast(e.message,true)}}};
-    row.querySelector('.toggle-node').onclick=()=>patchRoute(r,{enabled:!r.enabled});
+    row.querySelector('.addr-reveal').onclick=()=>revealAddress(row,r);
+    row.querySelector('.more-node').onclick=e=>openRowMenu(e.currentTarget,r);
     row.querySelector('.star').onclick=()=>patchRoute(r,{favorite:!r.favorite});
     row.querySelector('.edit-node').onclick=()=>openDrawer(r);
-    row.querySelector('.rotate-node').onclick=async()=>{if(!confirm('更换连接密码后，所有使用旧地址的客户端会立即失效。确认继续吗？'))return;const custom=askConnectionKey();if(custom===null)return;try{const x=await call(`/routes/${r.id}/rotate-key`,{method:'POST',body:JSON.stringify({accessKey:custom})});r._url=null;showSecret(credentialText(r,x))}catch(e){toast(e.message,true)}};
-    const reminder=row.querySelector('.reminder-node');if(reminder)reminder.onclick=async()=>{await call(`/routes/${r.id}/reminder-complete`,{method:'POST',body:'{}'});toast('维护提醒周期已重新开始');await refreshAll()};
-    row.querySelector('.delete-node').onclick=async()=>{if(confirm(`确认删除“${r.name}”？`)){await call(`/routes/${r.id}`,{method:'DELETE'});toast('节点已删除');await refreshAll()}};
   });
+  if(state.dashboard)updateDeployment();
 }
 async function patchRoute(route,data){try{await call(`/routes/${route.id}`,{method:'PATCH',body:JSON.stringify(data)});await refreshAll()}catch(e){toast(e.message,true)}}
 
-function renderTraffic(data){const metrics=new Map(data.nodes.map(x=>[x.id,x]));$('#traffic-table').innerHTML=state.routes.map(r=>{const m=metrics.get(r.id)||{},quota=m.quotaBytes||0,ratio=quota?Math.min(100,(m.monthBytes||0)/quota*100):0,rcls=ratio>85?'danger':ratio>50?'warn':'';return`<tr><td><div class="cell-name">${lineBadge(r)}<div style="min-width:0"><strong>${escapeHtml(r.name)}</strong><span class="node-path">/${escapeHtml(r.alias)}/</span></div></div></td><td>${Number(m.requests||0).toLocaleString()}</td><td>${Number(m.playbackRequests||0).toLocaleString()}</td><td>${bytes(m.bytesOut)}</td><td>${bytes(m.monthBytes)} / ${quota?bytes(quota):'不限额'}<div class="progress"><i class="${rcls}" style="width:${ratio}%"></i></div></td><td>${m.speedLimitMbps?`${m.speedLimitMbps} Mbps`:'不限速'}</td><td class="perf-cell">${m.ttfbSamples||m.peakMbps?`${msText(m.ttfbP50)} / ${rateText(m.peakMbps)} / ${rateText(m.avgMbps)}`:'<span class="muted">—</span>'}</td><td>${m.errors||0}</td></tr>`}).join('')}
+// Route metadata changes on refresh. During streaming, only patch the metric cells.
+let trafficRoutes=[];
+function renderTraffic(data){
+  const table=$('#traffic-table');
+  if(trafficRoutes.length!==state.routes.length||state.routes.some((r,i)=>r!==trafficRoutes[i])){
+    trafficRoutes=state.routes.slice();
+    table.innerHTML=state.routes.map(r=>`<tr>
+      <td><div class="cell-name">${lineBadge(r)}<div style="min-width:0"><strong>${escapeHtml(r.name)}</strong><span class="node-path">/${escapeHtml(r.alias)}/</span></div></div></td>
+      <td></td><td></td><td></td>
+      <td><span></span><div class="progress"><i></i></div></td>
+      <td></td><td class="perf-cell"></td><td></td></tr>`).join('');
+  }
+  const metrics=new Map(data.nodes.map(x=>[x.id,x]));
+  state.routes.forEach((r,i)=>{
+    const cells=table.rows[i].cells,m=metrics.get(r.id)||{},quota=m.quotaBytes||0;
+    const ratio=quota?Math.min(100,(m.monthBytes||0)/quota*100):0;
+    write(cells[1],Number(m.requests||0).toLocaleString());
+    write(cells[2],Number(m.playbackRequests||0).toLocaleString());
+    write(cells[3],bytes(m.bytesOut));
+    write(cells[4].firstElementChild,bytes(m.monthBytes)+' / '+(quota?bytes(quota):'不限额'));
+    const meter=cells[4].querySelector('i');
+    meter.className=ratio>85?'danger':ratio>50?'warn':'';
+    meter.style.width=ratio+'%';
+    write(cells[5],m.speedLimitMbps?m.speedLimitMbps+' Mbps':'不限速');
+    const measured=Boolean(m.ttfbSamples||m.peakMbps);
+    cells[6].classList.toggle('muted',!measured);
+    write(cells[6],measured?`${msText(m.ttfbP50)} / ${rateText(m.peakMbps)} / ${rateText(m.avgMbps)}`:'—');
+    write(cells[7],m.errors||0);
+  });
+}
 
 function fillDiagnosticNodes(){const select=$('#diag-node'),current=select.value;select.innerHTML=state.routes.map(r=>`<option value="${r.id}">${escapeHtml(r.name)}</option>`).join('');if(state.routes.some(r=>r.id===current))select.value=current}
 async function loadRuntime(){const d=await call('/diagnostics');$('#diag-runtime').innerHTML=d.nodes.flatMap(n=>n.upstreams.map((u,i)=>`<span class="pill ${u.circuitOpen||u.lastError?'warn':'on'}">${escapeHtml(n.alias)} · 线路 ${i+1} · ${u.circuitOpen?'熔断':u.lastError?escapeHtml(u.lastError):'就绪'}</span>`)).join('')}
@@ -246,7 +778,7 @@ function renderAgents(){
 // off. This handler deliberately omits `domain` so the domain validation is never reached.
 card.querySelector('.save-agent').onclick=async()=>{try{const routeIds=[...card.querySelectorAll('[data-route-id]:checked')].map(input=>input.dataset.routeId),name=card.querySelector('.agent-name').value.trim();if(!name)return toast('机器名称不能为空',true);await call(`/agents/${agent.id}`,{method:'PATCH',body:JSON.stringify({name,routeIds})});toast(agent.id==='local'?'代理机器配置已保存':'已保存，正在下发到该机器…');await refreshAll();await loadAgents();if(agent.id!=='local')watchAgentSync()}catch(e){toast(e.message,true)}};
 const switchDomain=card.querySelector('.switch-domain');if(switchDomain)switchDomain.onclick=async()=>{try{const domain=card.querySelector('.agent-domain').value.trim(),currentInput=agent.proxyMode==='ip'?'':(agent.domain||'');if(domain===currentInput)return toast('代理域名没有变化，无需切换');await call(`/agents/${agent.id}`,{method:'PATCH',body:JSON.stringify({domain})});toast(domain?'域名切换已提交，正在申请证书':'已提交：切换为 IP 反代（HTTP）');await refreshAll();await loadAgents();watchDomainSwitch()}catch(e){toast(e.message,true)}};
-bindAgentDrag(card,agent);const remove=card.querySelector('.delete-agent');if(remove)remove.onclick=async()=>{if(!confirm(`确认从面板删除“${agent.name}”？请先在对应机器执行卸载。`))return;try{await call(`/agents/${agent.id}`,{method:'DELETE'});toast('代理机器已从面板删除');await loadAgents()}catch(e){toast(e.message,true)}}});
+bindAgentDrag(card,agent);const remove=card.querySelector('.delete-agent');if(remove)remove.onclick=async()=>{if(!await confirmAction(`确认从面板删除“${agent.name}”？请先在对应机器执行卸载。`))return;try{await call(`/agents/${agent.id}`,{method:'DELETE'});toast('代理机器已从面板删除');await loadAgents()}catch(e){toast(e.message,true)}}});
   $$('.open-agent').forEach(button=>button.onclick=openAgentModal);
 }
 // A node selection is pushed to a remote machine on its next heartbeat, so the card is briefly
@@ -309,7 +841,7 @@ $('#totp-confirm').onclick=async()=>{
   }catch(e){toast(e.message,true)}
 };
 $('#totp-disable').onclick=async()=>{
-  if(!confirm('关闭两步验证后，登录将只需要密码。确认继续吗？'))return;
+  if(!await confirmAction('关闭两步验证后，登录将只需要密码。确认继续吗？'))return;
   try{await call('/account/totp/disable',{method:'POST',body:JSON.stringify({password:value('#totp-off-password'),code:value('#totp-off-code')})});toast('两步验证已关闭');await loadAccount()}catch(e){toast(e.message,true)}
 };
 async function savePanelIcon(payload){const d=await call('/account/icon',{method:'PUT',body:JSON.stringify(payload)});applyPanelIcon(d.icon||'');return d}
@@ -330,7 +862,16 @@ $('#icon-apply-url').onclick=async()=>{
   try{await savePanelIcon({url});setValue('#icon-url','');toast('面板图标已更新')}catch(e){toast(e.message,true)}finally{btn.disabled=false;btn.textContent='拉取并使用'}
 };
 $('#icon-reset').onclick=async()=>{try{await savePanelIcon({icon:''});toast('已恢复默认图标')}catch(e){toast(e.message,true)}};
-async function switchPage(page){state.page=page;$$('.page').forEach(x=>x.classList.add('hidden'));$(`#${page}-page`).classList.remove('hidden');$$('[data-page]').forEach(x=>x.classList.toggle('active',x.dataset.page===page));$('#page-title').textContent=titles[page];$('#breadcrumb').textContent=`控制台 / ${titles[page]}`;const canAdd=page==='dashboard';$('#global-add').style.display=canAdd?'':'none';$('#global-add').innerHTML=page==='agents'?'<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>添加机器':'<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>新增节点';$('#global-add').onclick=page==='agents'?openAgentModal:()=>openDrawer();closeMenu();if(page==='audit')await loadAudit();if(page==='agents')await loadAgents();if(page==='deployment')await loadDeployment();if(page==='notifications')await loadNotifications();if(page==='account')await loadAccount();if(page==='diagnostics')await loadRuntime();if(page==='access')await loadAccess()}
+async function switchPage(page){
+  dismissRowMenu();
+  if(page!=='nodes')maskAddresses();
+  if(page!=='dashboard')stopInspection();
+  state.page=page;
+  $$('#bottom-nav [data-jump]').forEach(b=>b.classList.toggle('active',b.dataset.jump===page));
+  $('#bottom-more').classList.toggle('active',!$('#bottom-nav [data-jump].active'));
+  if(page==='traffic'&&state.dashboard)renderTraffic(state.dashboard);
+  window.scrollTo(0,0);
+  $$('.page').forEach(x=>x.classList.add('hidden'));$(`#${page}-page`).classList.remove('hidden');$$('[data-page]').forEach(x=>x.classList.toggle('active',x.dataset.page===page));$('#page-title').textContent=titles[page];$('#breadcrumb').textContent=`控制台 / ${titles[page]}`;const canAdd=page==='dashboard';$('#global-add').style.display=canAdd?'':'none';$('#global-add').innerHTML=page==='agents'?'<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>添加机器':'<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>新增节点';$('#global-add').onclick=page==='agents'?openAgentModal:()=>openDrawer();closeMenu();if(page==='audit')await loadAudit();if(page==='agents')await loadAgents();if(page==='deployment')await loadDeployment();if(page==='notifications')await loadNotifications();if(page==='account')await loadAccount();if(page==='diagnostics')await loadRuntime();if(page==='access')await loadAccess()}
 async function loadAccess(){const host=$('#access-list');host.innerHTML='<article class="panel empty-state"><h3>正在汇总访问记录…</h3></article>';try{const d=await call('/access');const nodes=(d.nodes||[]).filter(n=>state.routes.some(r=>r.id===n.id));if(!nodes.length){host.innerHTML='<article class="panel empty-state"><h3>暂无访问记录</h3><p>有人通过反代观看后，这里会按“节点 › 分发通道 › 设备”折叠显示。</p></article>';return}
   const fmt=t=>t?new Date(Number(t)).toLocaleString():'—';
   host.innerHTML=nodes.map(n=>{
@@ -347,11 +888,12 @@ async function renderChannels(route){const section=$('#channels-section'),list=$
   try{const d=await call(`/routes/${route.id}/channels`),bu=String(d.publicBaseUrl||location.origin).replace(/\/$/,'');
     list.innerHTML=(d.channels||[]).map(c=>`<div class="channel-row" data-cid="${escapeHtml(c.id)}"><div class="channel-info"><strong>${escapeHtml(c.label||'默认')}</strong>${c.isDefault?' <span class="pill off">默认 / 自己</span>':''}<br><code class="muted chan-url">${escapeHtml(bu+c.clientPath)}</code></div><div class="channel-actions"><button type="button" class="btn ghost copy-chan" data-url="${escapeHtml(bu+c.clientPath)}">复制链接</button>${c.isDefault?'':'<button type="button" class="btn ghost danger del-chan">删除</button>'}</div></div>`).join('');
     list.querySelectorAll('.copy-chan').forEach(b=>b.onclick=async()=>{try{await navigator.clipboard.writeText(b.dataset.url);toast('专属链接已复制')}catch(e){toast(e.message,true)}});
-    list.querySelectorAll('.del-chan').forEach(b=>b.onclick=async()=>{const cid=b.closest('.channel-row').dataset.cid;if(!confirm('删除该通道后，用这把密码的用户会立即无法访问（不影响其他人）。确认删除？'))return;try{await call(`/routes/${route.id}/channels/${cid}`,{method:'DELETE'});await renderChannels(route);toast('通道已删除')}catch(e){toast(e.message,true)}});
+    list.querySelectorAll('.del-chan').forEach(b=>b.onclick=async()=>{const cid=b.closest('.channel-row').dataset.cid;if(!await confirmAction('删除该通道后，用这把密码的用户会立即无法访问（不影响其他人）。确认删除？'))return;try{await call(`/routes/${route.id}/channels/${cid}`,{method:'DELETE'});await renderChannels(route);toast('通道已删除')}catch(e){toast(e.message,true)}});
   }catch(e){list.innerHTML='';hint.textContent=e.message}}
 function closeMenu(){$('#mobile-menu').classList.add('hidden')}
 $('#theme-toggle').onclick=toggleTheme;
 $('#nav-toggle').onclick=()=>$('#mobile-menu').classList.toggle('hidden');
+$('#bottom-more').onclick=()=>$('#nav-toggle').click();
 $('#mobile-menu').onclick=e=>{if(e.target.id==='mobile-menu')closeMenu()};
 $('#nav-logout').onclick=()=>$('#logout').onclick();
 $$('[data-page]').forEach(b=>b.onclick=()=>switchPage(b.dataset.page));$$('[data-jump]').forEach(b=>b.onclick=()=>switchPage(b.dataset.jump));
@@ -362,7 +904,7 @@ async function populateDeployAgents(){const sel=$('#deploy-agent');if(!sel)retur
 function closeDrawer(){$('#drawer-backdrop').classList.add('hidden');$('#node-drawer').classList.add('hidden')}
 function formData(){return{name:value('#name'),alias:value('#alias'),accessKey:value('#access-key'),tags:value('#tags'),notes:value('#notes'),upstreams:value('#upstreams'),accessMode:value('#access-mode'),allowPrivate:bool('#private'),tlsVerify:bool('#tls'),showOnHome:bool('#show-home'),favorite:bool('#favorite'),speedLimitMbps:Number(value('#speed-limit')||0),mediaDirect:bool('#media-direct'),monthlyQuotaGB:Number(value('#monthly-quota')||0),reminderDays:Number(value('#reminder-days')||0),accessAlertThreshold:Number(value('#access-threshold')||0),clientProfile:{enabled:$('#profile-enabled').checked,userAgent:value('#profile-ua'),client:value('#profile-client'),deviceName:value('#profile-device'),deviceId:value('#profile-device-id')},streamRewrite:{enabled:$('#stream-rewrite-enabled').checked,domains:value('#stream-rewrite-domains')}}}
 $('#access-mode').onchange=()=>{$('#access-key').disabled=value('#access-mode')==='alias_only';if($('#access-key').disabled)setValue('#access-key','')};
-$('#save-node').onclick=async()=>{try{const data=formData();if(state.editing){const before=state.routes.find(x=>x.id===state.editing),changed=before&&before.accessMode!==data.accessMode;if(changed&&!confirm(data.accessMode==='key'?'开启连接密码后，客户端地址会变成带密码的新地址，所有现有客户端都需要重新填写。确认继续吗？':'关闭连接密码后，只要知道短路径的人都能访问这个节点，且客户端地址会变短。确认继续吗？'))return;if(!changed){delete data.accessMode;delete data.accessKey}const updated=await call(`/routes/${state.editing}`,{method:'PATCH',body:JSON.stringify(data)});const target=state.routes.find(x=>x.id===state.editing);if(target)target._url=null;if(changed&&updated.clientPath){closeDrawer();await refreshAll();showSecret(credentialText(updated.route,updated),{title:'客户端地址已更新',description:'连接密码设置已更改，请把下面的新地址同步到所有客户端。'});return}toast('节点已更新')}else{const x=await call('/routes',{method:'POST',body:JSON.stringify({...data,agentId:value('#deploy-agent')})});showSecret(credentialText(x.route,x))}closeDrawer();await refreshAll()}catch(e){toast(e.message,true)}};
+$('#save-node').onclick=async()=>{try{const data=formData();if(state.editing){const before=state.routes.find(x=>x.id===state.editing),changed=before&&before.accessMode!==data.accessMode;if(changed&&!await confirmAction(data.accessMode==='key'?'开启连接密码后，客户端地址会变成带密码的新地址，所有现有客户端都需要重新填写。确认继续吗？':'关闭连接密码后，只要知道短路径的人都能访问这个节点，且客户端地址会变短。确认继续吗？'))return;if(!changed){delete data.accessMode;delete data.accessKey}const updated=await call(`/routes/${state.editing}`,{method:'PATCH',body:JSON.stringify(data)});const target=state.routes.find(x=>x.id===state.editing);if(target)target._url=null;if(changed&&updated.clientPath){closeDrawer();await refreshAll();showSecret(credentialText(updated.route,updated),{title:'客户端地址已更新',description:'连接密码设置已更改，请把下面的新地址同步到所有客户端。'});return}toast('节点已更新')}else{const x=await call('/routes',{method:'POST',body:JSON.stringify({...data,agentId:value('#deploy-agent')})});showSecret(credentialText(x.route,x))}closeDrawer();await refreshAll()}catch(e){toast(e.message,true)}};
 $('#profile-ua').oninput=markActivePreset;$('#close-drawer').onclick=closeDrawer;$('#cancel-edit').onclick=closeDrawer;$('#drawer-backdrop').onclick=closeDrawer;$$('.add-node').forEach(b=>b.onclick=()=>openDrawer());$('#global-add').onclick=()=>openDrawer();
 
 async function openAgentModal(){try{setValue('#agent-name','');setValue('#agent-domain-new','');$('#agent-command-wrap').classList.add('hidden');$('#agent-enroll-form').classList.remove('hidden');const routesHost=$('#agent-enroll-routes');routesHost.innerHTML=state.routes.map(route=>`<label><input type="checkbox" data-enroll-route="${route.id}"><span><b>${escapeHtml(route.name)}</b><small>/${escapeHtml(route.alias)}/</small></span></label>`).join('')||'<small>暂时不部署节点，注册后仍可选择。</small>';routesHost.onchange=e=>{const box=e.target.closest('[data-enroll-route]');if(box)box.closest('label').classList.toggle('checked',box.checked)};$('#agent-modal').classList.remove('hidden');setTimeout(()=>$('#agent-name').focus(),0)}catch(e){toast(e.message,true)}}
@@ -378,5 +920,47 @@ $('#close-modal').onclick=()=>$('#modal').classList.add('hidden');$('#copy-secre
 $('#save-notifications').onclick=async()=>{try{await call('/notifications',{method:'PUT',body:JSON.stringify({telegram:{enabled:$('#telegram-enabled').checked,botToken:value('#telegram-token'),chatId:value('#telegram-chat')}})});toast('通知设置已保存');await loadNotifications()}catch(e){toast(e.message,true)}};$('#test-notifications').onclick=async()=>{try{await call('/notifications/test',{method:'POST',body:'{}'});toast('测试消息已发送')}catch(e){toast(e.message,true)}};
 $('#save-certificate-email').onclick=async()=>{try{await call('/deployment',{method:'PUT',body:JSON.stringify({certificateEmail:value('#certificate-email')})});toast('统一证书邮箱已保存');await loadDeployment()}catch(e){toast(e.message,true)}};
 
-async function streamDashboard(){if(!state.csrf)return;try{const response=await fetch(base+'/events',{headers:{'x-csrf-token':state.csrf}});if(response.status===401){showLogin();return}if(!response.ok||!String(response.headers.get('content-type')||'').includes('text/event-stream'))throw Error('event stream unavailable');const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';while(true){const{done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});const chunks=buffer.split('\n\n');buffer=chunks.pop();for(const chunk of chunks){const line=chunk.split('\n').find(x=>x.startsWith('data: '));if(line){state.dashboard=JSON.parse(line.slice(6));renderDashboard(state.dashboard);renderTraffic(state.dashboard)}}}}catch{if(!state.csrf)return;$('#live-state').innerHTML='<i></i>重连中';setTimeout(streamDashboard,5000)}}
+
+let eventController,retryTimer;
+function setConnection(live){
+  const el=$('#live-state');
+  el.classList.toggle('disconnected',!live);
+  write(el.lastElementChild,live?'实时':'重连中');
+}
+async function streamDashboard(){
+  if(!state.csrf)return;
+  clearTimeout(retryTimer);
+  eventController?.abort();
+  const controller=eventController=new AbortController();
+  try{
+    const response=await fetch(base+'/events',{headers:{'x-csrf-token':state.csrf},signal:controller.signal});
+    if(response.status===401){showLogin();return}
+    if(!response.ok||!String(response.headers.get('content-type')||'').includes('text/event-stream'))throw Error('event stream unavailable');
+    const reader=response.body.getReader(),decoder=new TextDecoder();
+    let buffer='';
+    while(!controller.signal.aborted){
+      const {done,value}=await reader.read();
+      if(done)break;
+      buffer+=decoder.decode(value,{stream:true});
+      const chunks=buffer.split(/\r?\n\r?\n/);
+      buffer=chunks.pop();
+      for(const chunk of chunks){
+        const line=chunk.split(/\r?\n/).find(x=>x.startsWith('data:'));
+        if(!line||controller.signal.aborted)continue;
+        state.dashboard=JSON.parse(line.slice(5));
+        setConnection(true);
+        renderDashboard(state.dashboard);
+        if(state.page==='traffic')renderTraffic(state.dashboard);
+      }
+    }
+  }catch(error){
+    if(controller.signal.aborted)return;
+    console.warn('实时更新中断',error);
+  }
+  if(state.csrf&&!controller.signal.aborted){
+    controller.abort();
+    setConnection(false);
+    retryTimer=setTimeout(streamDashboard,5000);
+  }
+}
 start();
