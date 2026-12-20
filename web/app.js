@@ -64,7 +64,7 @@ function applyPanelIcon(icon){
   const iconState=$('#icon-state');if(iconState){iconState.textContent=state.panelIcon?'自定义':'默认';iconState.className=`pill ${state.panelIcon?'on':''}`}
 }
 
-async function enterApp(){$('#auth').classList.add('hidden');$('#app').classList.remove('hidden');await refreshAll();streamDashboard();loadAgents().catch(()=>{})}
+async function enterApp(){$('#auth').classList.add('hidden');$('#app').classList.remove('hidden');await refreshAll();streamDashboard();loadAgents().catch(()=>{});loadPanelUpdate()}
 async function start(){
   // The icon is public branding: fetch it before login so the auth page and favicon match the panel.
   applyPanelIcon('');call('/branding').then(d=>applyPanelIcon(d.icon||'')).catch(()=>{});
@@ -909,7 +909,7 @@ $('#copy-diagnostic').onclick=async()=>{try{await navigator.clipboard.writeText(
 
 // Audit events keep their stable English codes on the server; the panel names them in Chinese and groups
 // them so the list can be filtered by kind and searched (all client-side over the last 100 events).
-const AUDIT_NAMES={'login.recovery_used':'使用恢复码登录','agent.update.requested':'下发代理更新','login.success':'登录成功','login.failed':'登录失败','login.denied':'登录被拒绝','logout':'退出登录','setup.denied':'初始化被拒绝','admin.initialized':'创建管理员','account.password_changed':'修改密码','account.password_denied':'修改密码被拒绝','account.totp_enabled':'开启两步验证','account.totp_disabled':'关闭两步验证','account.totp_failed':'两步验证失败','account.icon_updated':'更换面板图标','account.icon_reset':'恢复默认图标','route.created':'新增节点','route.updated':'修改节点','route.deleted':'删除节点','route.access_mode_changed':'切换连接密码模式','route.key_rotated':'更换连接密码','route.credentials_viewed':'查看节点凭据','route.channel_added':'添加分发通道','route.channel_removed':'删除分发通道','route.diagnosed':'执行诊断','route.reminder_completed':'完成到期提醒','routes.imported':'批量导入节点','agent.enrollment_created':'生成机器安装指令','agent.enrolled':'代理机器注册','agent.updated':'修改代理机器','agent.deleted':'删除代理机器','agent.local_domain_requested':'切换本机代理域名','deployment.certificate_email_updated':'更新证书邮箱','notifications.updated':'更新通知设置','notifications.tested':'发送测试通知','store.schema_migrated':'数据结构升级'};
+const AUDIT_NAMES={'panel.update.requested':'更新面板','panel.update.denied':'更新面板被拒绝（密码错误）','login.recovery_used':'使用恢复码登录','agent.update.requested':'下发代理更新','login.success':'登录成功','login.failed':'登录失败','login.denied':'登录被拒绝','logout':'退出登录','setup.denied':'初始化被拒绝','admin.initialized':'创建管理员','account.password_changed':'修改密码','account.password_denied':'修改密码被拒绝','account.totp_enabled':'开启两步验证','account.totp_disabled':'关闭两步验证','account.totp_failed':'两步验证失败','account.icon_updated':'更换面板图标','account.icon_reset':'恢复默认图标','route.created':'新增节点','route.updated':'修改节点','route.deleted':'删除节点','route.access_mode_changed':'切换连接密码模式','route.key_rotated':'更换连接密码','route.credentials_viewed':'查看节点凭据','route.channel_added':'添加分发通道','route.channel_removed':'删除分发通道','route.diagnosed':'执行诊断','route.reminder_completed':'完成到期提醒','routes.imported':'批量导入节点','agent.enrollment_created':'生成机器安装指令','agent.enrolled':'代理机器注册','agent.updated':'修改代理机器','agent.deleted':'删除代理机器','agent.local_domain_requested':'切换本机代理域名','deployment.certificate_email_updated':'更新证书邮箱','notifications.updated':'更新通知设置','notifications.tested':'发送测试通知','store.schema_migrated':'数据结构升级'};
 const AUDIT_KINDS=[['all','全部'],['login','登录'],['node','节点'],['agent','机器'],['system','系统']];
 function auditKind(action){const a=String(action||'');return /^(login|logout|setup)/.test(a)||a.startsWith('account.totp')||a.startsWith('account.password')?'login':/^routes?\./.test(a)?'node':a.startsWith('agent.')?'agent':'system'}
 function auditName(action){const a=String(action||'');if(AUDIT_NAMES[a])return AUDIT_NAMES[a];const m=/^agent\.config_(.+)$/.exec(a);if(m)return({applied:'机器应用配置',failed:'机器配置失败',rejected:'机器拒绝配置'})[m[1]]||'机器配置回执';return a}
@@ -1053,7 +1053,38 @@ function qrSvg(qr){
   return `<svg viewBox="0 0 ${dim} ${dim}" width="${dim}" height="${dim}" role="img" aria-label="两步验证二维码"><rect width="${dim}" height="${dim}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
 }
 function showTotpStage(stage){for(const id of ['#totp-off','#totp-setup','#totp-on'])$(id).classList.toggle('hidden',id!=='#'+stage)}
+// Panel self-update: compare the installed commit with GitHub main, then hand the update to the host
+// unit. The panel restarts while it runs; the page waits for a new build and reloads itself.
+async function loadPanelUpdate(){
+  let d;try{d=await call('/panel-update')}catch{return}
+  const working=d.pending||['pending','applying'].includes(d.status?.state),failed=d.status?.state==='failed';
+  $('#update-dot').hidden=!d.available||working;
+  if(!$('#panel-update-hint'))return d;
+  const pill=$('#panel-update-state');
+  write(pill,working?'更新中':d.available?'有新版本':d.current?'已是最新':'');pill.className='pill'+(d.available||working?' warn':'');
+  write($('#panel-update-hint'),working?`正在更新：${d.status?.message||'等待主机开始更新'}。面板会重启一两分钟，完成后页面自动刷新。`:
+    failed?`上次更新失败：${d.status.message}`:
+    !d.ready?'在面板机器执行一次 sudo aegis-relay update 后，就可以在这里一键更新。':
+    d.available?`GitHub 上有新版本（${d.latest.slice(0,7)}），当前 ${d.current.slice(0,7)}。`:
+    d.current?`当前 ${d.current.slice(0,7)}，已是最新。`:(d.checkError?`暂时无法检查新版本：${d.checkError}`:'无法确定当前安装的版本，仍可直接更新到最新。'));
+  $('#panel-update-form').hidden=!d.ready||working;
+  if(working)waitForPanelRestart(d.build);
+  return d;
+}
+let restartWatch=null;
+function waitForPanelRestart(build){
+  if(restartWatch)return;const until=Date.now()+30*60_000;
+  restartWatch=setInterval(async()=>{
+    // /status needs no session, so this keeps working while the panel restarts.
+    try{const r=await fetch(`${base}/status`);if(r.ok){const d=await r.json();if(d.build&&d.build!==build){clearInterval(restartWatch);location.reload();return}}
+      const u=await call('/panel-update').catch(()=>null);if(u&&!u.pending&&u.status?.state==='failed'){clearInterval(restartWatch);restartWatch=null;loadPanelUpdate();return}}catch{}
+    if(Date.now()>until){clearInterval(restartWatch);restartWatch=null}
+  },5000);
+}
+$('#panel-update-btn').onclick=async()=>{const password=value('#panel-update-password');if(!password)return toast('请输入登录密码',true);const b=$('#panel-update-btn');b.disabled=true;try{await call('/panel-update',{method:'POST',body:JSON.stringify({password})});setValue('#panel-update-password','');toast('已开始更新，面板稍后会重启');await loadPanelUpdate()}catch(e){toast(e.message,true)}finally{b.disabled=false}};
+$('#update-dot').onclick=()=>switchPage('account');
 async function loadAccount(){
+  loadPanelUpdate();
   const d=await call('/account');
   $('#account-user').textContent=d.username||'admin';
   $('#totp-state').textContent=d.totpEnabled?'已开启':'未开启';

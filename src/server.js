@@ -24,7 +24,7 @@ import { aggregateTelemetry, dashboardNodes, mergePerf, sanitizeTelemetry, telem
 import { activeLocalDomain, baseHostname, domainRequestRole, readDomainStatus, requestDomainSwitch } from './domain-control.js';
 import { qrRows } from './qr.js';
 import { fetchPanelIcon, MAX_ICON_BYTES, normalizePanelIcon } from './panel-icon.js';
-import { NodeIcons, iconType, isIconName, normalizeLibraryUrl, MAX_CUSTOM_LIBRARIES, MAX_NODE_ICON_BYTES } from './node-icons.js';
+import { NodeIcons, iconType, isIconName, normalizeLibraryUrl, MAX_CUSTOM_LIBRARIES, MAX_NODE_ICON_BYTES, fetchBounded } from './node-icons.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const APP_VERSION=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8')).version;
@@ -37,6 +37,22 @@ const cfg = {
 };
 const key = deriveKey(process.env.APP_MASTER_KEY); const store = new Store(cfg.dataFile, key);
 const nodeIcons = new NodeIcons({ dir: path.join(path.dirname(cfg.dataFile), 'node-icons') });
+// Panel self-update. The installer records the commit it installed (data/panel-commit) and a host unit
+// (data/host-panel-update-ready) runs the official update when the panel drops an id-only request.
+// The newest commit on GitHub main is looked up at most every 30 minutes.
+const DATA_DIR=path.dirname(cfg.dataFile),PANEL_UPDATE={request:path.join(DATA_DIR,'host-panel-update-request.json'),status:path.join(DATA_DIR,'host-panel-update-status.json'),ready:path.join(DATA_DIR,'host-panel-update-ready'),commit:path.join(DATA_DIR,'panel-commit')};
+let latestCommit={sha:'',at:0,error:''};
+const readText=file=>{try{return fs.readFileSync(file,'utf8').trim()}catch{return''}};
+async function newestCommit(){
+  if(Date.now()-latestCommit.at<30*60_000)return latestCommit;
+  try{const sha=(await fetchBounded('https://api.github.com/repos/bear4f/aegis-relay/commits/main',{maxBytes:256,accept:'application/vnd.github.sha',timeout:8000})).toString('utf8').trim();latestCommit={sha:/^[0-9a-f]{40}$/.test(sha)?sha:'',at:Date.now(),error:''};}
+  catch(error){latestCommit={sha:latestCommit.sha,at:Date.now()-25*60_000,error:String(error.message||'检查失败')};}
+  return latestCommit;
+}
+function panelUpdateState(){
+  const current=readText(PANEL_UPDATE.commit);let status=null;try{const v=JSON.parse(readText(PANEL_UPDATE.status)||'null');if(v&&typeof v==='object')status={requestId:String(v.requestId||'').slice(0,80),state:['pending','applying','active','failed'].includes(v.state)?v.state:'failed',message:String(v.message||'').slice(0,500),updatedAt:String(v.updatedAt||'').slice(0,40)}}catch{}
+  return{current:/^[0-9a-f]{40}$/.test(current)?current:'',latest:latestCommit.sha,checkError:latestCommit.error,available:!!latestCommit.sha&&!!current&&latestCommit.sha!==current,ready:fs.existsSync(PANEL_UPDATE.ready),pending:fs.existsSync(PANEL_UPDATE.request),status,build:buildId()};
+}
 const iconLibraries = () => nodeIcons.list(Array.isArray(store.data.settings.iconLibraries)?store.data.settings.iconLibraries:[]);
 const pruneNodeIcons = () => nodeIcons.prune(new Set(store.data.routes.map(r=>r.icon).filter(Boolean)));
 // A route keeps only the file name of an icon the panel already stored; anything else clears it.
@@ -232,7 +248,7 @@ function accessSnapshot(){
 }
 
 async function api(req, res, rel, cookiePath = cfg.adminPath) {
-  if (req.method === 'GET' && rel === '/status') return json(res, 200, { initialized:!!store.data.admin, adminPath:cfg.adminPath, version:APP_VERSION });
+  if (req.method === 'GET' && rel === '/status') return json(res, 200, { initialized:!!store.data.admin, adminPath:cfg.adminPath, version:APP_VERSION, build:buildId() });
   // The panel icon shows on the login screen and as the favicon, both of which render before any session
   // exists. Served no-store (via the default headers): caching it made a freshly saved icon revert to the
   // stale cached value on the next refresh.
@@ -311,6 +327,15 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
     admin().totpSecret=null;admin().recoveryDigests=[];delete admin().pendingTotp;
     store.audit('account.totp_disabled',ip(req));store.save();
     return json(res,200,{ok:true});
+  }
+  if (req.method === 'GET' && rel === '/panel-update') { await newestCommit(); return json(res,200,panelUpdateState()); }
+  if (req.method === 'POST' && rel === '/panel-update') {
+    const b=await body(req);if(!verifyPassword(String(b.password||''),admin().passwordHash)){store.audit('panel.update.denied',ip(req));return json(res,403,{error:'密码不正确'});}
+    if(!fs.existsSync(PANEL_UPDATE.ready))return json(res,409,{error:'主机还没有安装面板更新单元，请先在面板机器执行一次 sudo aegis-relay update'});
+    if(fs.existsSync(PANEL_UPDATE.request))return json(res,409,{error:'更新已在进行中'});
+    const requestId=randomToken(18),at=new Date().toISOString(),write=(file,value)=>{const tmp=`${file}.${process.pid}.tmp`;fs.writeFileSync(tmp,JSON.stringify(value)+'\n',{mode:0o644});fs.renameSync(tmp,file)};
+    write(PANEL_UPDATE.status,{requestId,state:'pending',message:'等待主机开始更新',updatedAt:at});write(PANEL_UPDATE.request,{version:1,requestId,requestedAt:at});
+    store.audit('panel.update.requested',ip(req));store.save();return json(res,202,panelUpdateState());
   }
   if (req.method === 'GET' && rel === '/icon-libraries') return json(res,200,{libraries:iconLibraries()});
   if (req.method === 'PUT' && rel === '/icon-libraries') {const b=await body(req),urls=[...new Set((Array.isArray(b.urls)?b.urls:[]).map(normalizeLibraryUrl))].filter(u=>!iconLibraries().some(l=>!l.custom&&l.url===u));if(urls.length>MAX_CUSTOM_LIBRARIES)return json(res,400,{error:`最多添加 ${MAX_CUSTOM_LIBRARIES} 个图标库`});store.data.settings.iconLibraries=urls;store.save();return json(res,200,{libraries:iconLibraries()});}

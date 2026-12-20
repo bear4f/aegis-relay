@@ -28,6 +28,8 @@ do_uninstall(){
   if command -v systemctl >/dev/null 2>&1; then
     systemctl disable --now aegis-relay-domain.path 2>/dev/null || true
     rm -f /etc/systemd/system/aegis-relay-domain.path /etc/systemd/system/aegis-relay-domain.service
+    systemctl disable --now aegis-relay-update.path 2>/dev/null || true
+    rm -f /etc/systemd/system/aegis-relay-update.path /etc/systemd/system/aegis-relay-update.service
     systemctl daemon-reload 2>/dev/null || true
   fi
   if [ -e /etc/nginx/sites-enabled/aegis-relay.conf ]; then

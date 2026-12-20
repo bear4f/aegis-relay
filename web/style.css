@@ -149,6 +149,8 @@ label>small,.form-grid small{font-weight:400;color:var(--text-3);line-height:1.5
 .sidebar-foot{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px}
 .security-state{font:12px var(--mono);color:var(--rail-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .sidebar .build-id{color:var(--rail-text);opacity:.7}
+.update-dot{margin-left:8px;padding:1px 7px;border:0;border-radius:999px;background:var(--accent);color:var(--on-accent);font:11px var(--font);cursor:pointer}
+.panel-update .channel-add{margin-top:10px}
 .sidebar-foot .text-btn{color:var(--rail-text);font-size:12px;white-space:nowrap;flex-shrink:0}
 .sidebar-foot .text-btn:hover{color:var(--rail-ink)}
 
