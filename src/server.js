@@ -39,7 +39,10 @@ const configuredLocalDomain=activeLocalDomain(cfg);
 const localRecord=store.data.agents.find(agent=>agent.id===LOCAL_AGENT_ID);
 if(localRecord&&configuredLocalDomain&&localRecord.domain!==configuredLocalDomain){localRecord.domain=configuredLocalDomain;localRecord.updatedAt=new Date().toISOString();store.save();}
 const localAgent = new LocalAgent({store}); localAgent.start();
-const agentApi = new AgentApi({store,version:APP_VERSION});
+// A remote machine's heartbeat carries its live rate; pushing on it (through the same 2s coalescing
+// as local traffic) keeps open dashboards current instead of waiting for the 15s fallback tick.
+const telemetryListeners=new Set();
+const agentApi = new AgentApi({store,version:APP_VERSION,onTelemetry:()=>{for(const fn of telemetryListeners)fn()}});
 const metrics = new Metrics(store);
 // Stats for nodes deleted by earlier versions were never removed; sweep them once at boot.
 metrics.retainOnly(store.data.routes.map(route=>route.id||route.alias));
@@ -268,7 +271,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
     // bursts into at most one update every two seconds.
     let lastSent=0,coalesce=null;
     const schedule=()=>{if(coalesce)return;coalesce=setTimeout(send,Math.max(0,2000-(Date.now()-lastSent)));coalesce.unref?.()};
-    send();const off=metrics.subscribe(schedule),timer=setInterval(send,15000);req.on('close',()=>{off();clearInterval(timer);if(coalesce)clearTimeout(coalesce)});return;}
+    send();const off=metrics.subscribe(schedule),timer=setInterval(send,15000);telemetryListeners.add(schedule);req.on('close',()=>{off();telemetryListeners.delete(schedule);clearInterval(timer);if(coalesce)clearTimeout(coalesce)});return;}
   if (req.method === 'GET' && rel === '/export') return json(res,200,{version:1,exportedAt:new Date().toISOString(),routes:store.data.routes.map(r=>{const x=publicRoute(r);delete x.id;delete x.createdAt;delete x.updatedAt;return x})});
   if (req.method === 'POST' && rel === '/import') {const b=await body(req),items=Array.isArray(b.routes)?b.routes.slice(0,50):[];const credentials=[],errors=[];for(const item of items){try{const alias=checkedAlias(item.alias);if(store.data.routes.some(r=>r.alias===alias))throw new Error('alias already exists');const allowPrivate=item.allowPrivate===true,upstreams=await validateUpstreamList(item.upstreams||item.upstream,allowPrivate),accessMode=item.accessMode==='alias_only'?'alias_only':'key',accessKey=accessMode==='key'?randomToken(24):'',now=new Date().toISOString();const r={id:randomToken(12),alias,name:String(item.name||alias).slice(0,80),upstreams,allowPrivate,tlsVerify:item.tlsVerify!==false,enabled:item.enabled!==false,accessMode,showOnHome:item.showOnHome===true,clientProfile:cleanProfile(item.clientProfile),streamRewrite:cleanStreamRewrite(item.streamRewrite),tags:cleanTags(item.tags),notes:String(item.notes||'').slice(0,500),favorite:item.favorite===true,sortOrder:numeric(item.sortOrder,-10000,10000),speedLimitMbps:numeric(item.speedLimitMbps,0,100000),mediaDirect:item.mediaDirect===true,monthlyQuotaGB:numeric(item.monthlyQuotaGB,0,1000000),reminderDays:numeric(item.reminderDays,0,365),accessAlertThreshold:numeric(item.accessAlertThreshold,0,100000),...routeAuthFields(accessKey),createdAt:now,updatedAt:now};store.data.routes.push(r);ensureLocalDeployment(store.data,r.id,now);credentials.push({alias,...credentialsFor(r,accessKey)})}catch(e){errors.push({alias:String(item?.alias||''),error:e.message})}}store.audit('routes.imported',ip(req),`${credentials.length} imported`);(localAgent.reconcile(),agentApi.invalidate());return json(res,200,{imported:credentials.length,credentials,errors});}
   if (req.method === 'GET' && rel === '/diagnostics') return json(res,200,{nodes:getRuntimeStatus(localAgent.routeSource.getRoutes())});

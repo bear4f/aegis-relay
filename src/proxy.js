@@ -843,11 +843,12 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       // the full patient window so a slow transcode start is never clipped.
       let headerTimer=null;
       const armHeaderTimer=()=>{
-        // Every reused pooled socket on a safe request is on probation — including a first plain GET
-        // with no Range (many players start that way) and API calls such as PlaybackInfo. Silence past
-        // the leash means a dead pooled connection; the request is re-sent once on a clean socket,
-        // which keeps the full patient window, so a slow transcode start is never clipped.
-        const reusedProbation=canRetry&&up.reusedSocket===true;
+        // A reused pooled socket is on probation for API calls (PlaybackInfo, item lists) and for byte
+        // Range playback: silence past the leash means a dead pooled connection, and the request is
+        // re-sent once on a clean socket. Playback without Range is left on the full window: that is
+        // where Emby transcodes (HLS segments, progressive transcode), a slow first byte is normal
+        // there, and re-sending would make the server start a second transcode of the same file.
+        const reusedProbation=canRetry&&up.reusedSocket===true&&(!playback||!!req.headers.range);
         const full=playback?PLAYBACK_HEADER_TIMEOUT_MS:(configured.length>1?FAILOVER_HEADER_TIMEOUT_MS:RESPONSE_HEADER_TIMEOUT_MS);
         const ms=reusedProbation?Math.min(full,playback?MEDIA_REUSED_PROBATION_MS:API_REUSED_PROBATION_MS):full;
         headerTimer=setTimeout(()=>up.destroy(timeoutError('response headers timeout',reusedProbation?{reusedProbation:true}:null)),ms);
