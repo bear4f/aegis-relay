@@ -36,6 +36,7 @@ Phase 2 已落地：
 - 节点的 `mediaDirect` 自 v0.12.0 起为可选字段，只在节点开启「视频直连」时出现且值为 `true`；未开启的节点不带此字段，因此已有快照的哈希与修订号不变。旧 Agent 忽略该字段，继续中转视频。
 - 自 v1.0.0 起节点可带两个可选字段，同样只在设置时出现：`priority: true`（带宽优先节点）与 `machineCapMbps`（该机器的总带宽上限，同一台机器的每个节点都带同一个值，因此仍受快照签名保护）。旧 Agent 忽略这两个字段。
 - 自 v1.0.0 起 check-in 与 enroll 携带 `agentBuild`（12 位十六进制代码指纹，`src/*.js` 的 SHA-256 前缀），面板与自身指纹比较以提示更新；telemetry 增加有界数值字段 `relay`（进程与连接池运行状态）以及起播三段耗时和预热命中率。
+- 实时速率通道：check-in 响应带 `liveSeconds:1` 时，Agent 在每次 1 秒采样后签名 `POST /api/agent/v1/live`，正文仅为 `{totalMbps,active,nodes:[{id,currentMbps,active}]}`（与 check-in 同一签名与防重放规则，面板截断为有界数值、最多 200 个节点）。面板收到后约 250 ms 内经 SSE `event: rate` 推给浏览器；4 秒内有实时上报的机器在传输期间心跳放宽到 5 秒。旧面板不返回该字段，返回 404 时 Agent 关闭该通道；旧 Agent 继续由 check-in 遥测提供速率。
 
 25 秒服务端挂起式长轮询和更细粒度运行指标仍是后续优化；当前 15 秒签名轮询不影响配置正确性或离线播放能力。
 
@@ -199,6 +200,7 @@ API 根路径：
 |---|---|---|
 | `POST` | `/enroll` | 使用一次性 token 注册 |
 | `POST` | `/check-in` | 心跳、版本和应用状态 |
+| `POST` | `/live` | 每秒实时速率（仅在传输期间） |
 | `GET` | `/config?after=<revision>&wait=25` | 长轮询新配置 |
 | `POST` | `/ack` | 配置应用成功或失败回执 |
 | `POST` | `/metrics` | 批量指标上报 |

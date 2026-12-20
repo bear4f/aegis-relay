@@ -102,6 +102,14 @@ function canonicalQuery(url) {
   return entries.length?`${url.pathname}?${entries.map(([key,value])=>`${encode(key)}=${encode(value)}`).join('&')}`:url.pathname;
 }
 
+const rate=v=>{const n=Number(v);return Number.isFinite(n)&&n>=0&&n<1e6?Math.round(n*10)/10:0};
+const count=v=>{const n=Number(v);return Number.isSafeInteger(n)&&n>=0&&n<1e6?n:0};
+export function cleanLive(v){
+  if(!v||typeof v!=='object'||Array.isArray(v))return null;const nodes=Array.isArray(v.nodes)?v.nodes.slice(0,200):[];
+  return{totalMbps:rate(v.totalMbps),active:count(v.active),nodes:nodes.filter(n=>n&&typeof n.id==='string'&&n.id.length<=80).map(n=>({id:n.id,currentMbps:rate(n.currentMbps),active:count(n.active)}))};
+}
+// A machine on the live channel reports its rate every second; its full check-in can stay slower.
+export const liveFresh=(agent,now=Date.now())=>Number(agent?.live?.at)>now-4000;
 export function agentRequestInput({method,path,agentId,timestamp,nonce,contentHash}) {
   return ['AegisRelay-Agent-Request-v1',String(method).toUpperCase(),path,agentId,String(timestamp),nonce,contentHash].join('\n');
 }
@@ -122,8 +130,8 @@ function importPanelPrivate(identity) { return crypto.createPrivateKey({key:Buff
 function baseHeaders(extra={}) { return {'cache-control':'no-store','content-type':'application/json; charset=utf-8','x-content-type-options':'nosniff','referrer-policy':'no-referrer',...extra}; }
 
 export class AgentApi {
-  constructor({store,version='0.0.0',onTelemetry=null}) {
-    this.onTelemetry=typeof onTelemetry==='function'?onTelemetry:null;
+  constructor({store,version='0.0.0',onTelemetry=null,onLive=null}) {
+    this.onTelemetry=typeof onTelemetry==='function'?onTelemetry:null;this.onLive=typeof onLive==='function'?onLive:null;
     this.store=store;this.version=version;this.panelIdentity=ensurePanelSigningIdentity(store);this.nonces=new Map();
     // Enrollment is the only unauthenticated agent endpoint. Tokens are 32-byte digests so guessing
     // is hopeless, but without a limiter the endpoint is still free CPU and audit-log spam.
@@ -227,7 +235,15 @@ export class AgentApi {
         // While a machine is moving bytes, ask it back every 2s so the dashboard's live rate trails
         // the real one by seconds, not by a 10-15s heartbeat. Idle machines stay on the slow beat.
         const streaming=t=>Number(t?.active)>0||Number(t?.perf?.currentMbps)>0;
-        return this.send(res,200,{protocolVersion:AGENT_PROTOCOL_VERSION,serverTime:nowSeconds(),desiredRevision:snapshot.revision,heartbeatSeconds:pendingConfig||streaming(agent.telemetry)?2:10,agentVersion:this.version,desiredDomain:agent.desiredDomain||'',desiredMode:agent.desiredMode||'',certificateEmail:this.store.data.settings?.certificateEmail||''},requestNonce);
+        return this.send(res,200,{protocolVersion:AGENT_PROTOCOL_VERSION,serverTime:nowSeconds(),desiredRevision:snapshot.revision,heartbeatSeconds:pendingConfig?2:streaming(agent.telemetry)?(liveFresh(agent)?5:2):10,liveSeconds:1,agentVersion:this.version,desiredDomain:agent.desiredDomain||'',desiredMode:agent.desiredMode||'',certificateEmail:this.store.data.settings?.certificateEmail||''},requestNonce);
+      }
+      // Probe-style live rate: a few numbers, sent each second while the machine moves bytes, so the
+      // dashboard trails the real rate by about a second instead of by a heartbeat plus a coalesce.
+      if(req.method==='POST'&&url.pathname==='/api/agent/v1/live'){
+        const {raw,parsed}=await readBody(req),verified=this.verify(req,url,raw);requestNonce=verified.nonce;
+        const live=cleanLive(parsed);if(!live)throw Object.assign(new Error('invalid live rate'),{status:400,nonce:requestNonce});
+        verified.agent.live={...live,at:Date.now()};try{this.onLive?.(verified.agent)}catch{}
+        return this.send(res,200,{ok:true},requestNonce);
       }
       if(req.method==='GET'&&url.pathname==='/api/agent/v1/config'){
         const {raw}=await readBody(req),verified=this.verify(req,url,raw);requestNonce=verified.nonce;

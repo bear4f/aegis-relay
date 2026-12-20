@@ -17,8 +17,8 @@ import { adminRelative, isRootAdminRequest, normalizeAdminPath } from './admin-p
 import { customConnectionKey } from './connection-key.js';
 import { isRouteAuthKey, newRouteAuthKey, ROUTE_AUTH_VERSION, routeChannels, routeTokenDigest } from './route-auth.js';
 import { LocalAgent } from './local-agent.js';
-import { agentEntryUrl, deploymentId, ensureLocalDeployment, LOCAL_AGENT_ID, normalizeAgentDomain, publicAgent, removeRouteDeployments, replaceAgentDeployments, routeEntryBaseUrl } from './agent-registry.js';
-import { AgentApi, enrollmentInstallCommand, issueEnrollment, normalizeCertificateEmail } from './agent-api.js';
+import { agentEntryUrl, deploymentId, ensureLocalDeployment, LOCAL_AGENT_ID, normalizeAgentDomain, publicAgent, remoteAgentStatus, removeRouteDeployments, replaceAgentDeployments, routeEntryBaseUrl } from './agent-registry.js';
+import { AgentApi, liveFresh, enrollmentInstallCommand, issueEnrollment, normalizeCertificateEmail } from './agent-api.js';
 import { buildId } from './build-id.js';
 import { aggregateTelemetry, dashboardNodes, mergePerf, sanitizeTelemetry, telemetryFromMetrics } from './telemetry.js';
 import { activeLocalDomain, baseHostname, domainRequestRole, readDomainStatus, requestDomainSwitch } from './domain-control.js';
@@ -43,8 +43,10 @@ const localAgent = new LocalAgent({store}); localAgent.start();
 // A remote machine's heartbeat carries its live rate; pushing on it (through the same 1s coalescing
 // as local traffic) keeps open dashboards current instead of waiting for the 15s fallback tick.
 const telemetryListeners=new Set();
-const agentApi = new AgentApi({store,version:APP_VERSION,onTelemetry:()=>{for(const fn of telemetryListeners)fn()}});
+const rateListeners=new Set();
+const agentApi = new AgentApi({store,version:APP_VERSION,onTelemetry:()=>{for(const fn of telemetryListeners)fn()},onLive:()=>{for(const fn of rateListeners)fn()}});
 const metrics = new Metrics(store);
+metrics.onTick(()=>{for(const fn of rateListeners)fn()});
 // Stats for nodes deleted by earlier versions were never removed; sweep them once at boot.
 metrics.retainOnly(store.data.routes.map(route=>route.id||route.alias));
 const notifier = new Notifier(store,metrics);
@@ -168,13 +170,47 @@ function nodeChannels(machines, route, includeViewers){
 // viewer across many IPs, but an Emby device id is stable per player, and a household has a bounded
 // device count — a redistributed relay is what shows a spike of distinct devices.
 const rateHistory=createRateHistory();
+// Viewer rosters are only read by the access page, which fetches /access itself. Carrying them in
+// every dashboard push made each update megabytes of JSON to build, send and re-render.
+const withoutViewers=list=>Array.isArray(list)?list.map(({viewers,...rest})=>rest):list;
+const slimTelemetry=t=>t&&Array.isArray(t.nodes)?{...t,nodes:withoutViewers(t.nodes)}:t;
 function dashboardSnapshot(){
-  const {localSnapshot,machines}=machineTelemetryList();
-  const combined=aggregateTelemetry(machines.map(machine=>machine.telemetry));
-  const nodes=dashboardNodes(store.data.routes,localSnapshot.nodes,machines,r=>nodeChannels(machines,r,false));
+  const {localSnapshot,machines:full}=machineTelemetryList();
+  const combined=aggregateTelemetry(full.map(machine=>machine.telemetry));
+  const nodes=withoutViewers(dashboardNodes(store.data.routes,localSnapshot.nodes,full,r=>nodeChannels(full,r,false)));
+  const machines=full.map(m=>({...m,telemetry:slimTelemetry(m.telemetry)}));
   rateHistory.record(liveRate(machines,combined.perf?.currentMbps));
   return {...localSnapshot,rateHistory:rateHistory.list(),nodes,totalRequests:combined.totalRequests,totalBytes:combined.totalBytes,monthBytes:combined.monthBytes,playbackRequests:combined.playbackRequests,errors:combined.errors,active:combined.active,daily:combined.daily,perf:combined.perf,machines,onlineMachines:machines.filter(machine=>machine.status==='online'&&machine.proxyHealthy).length};
 }
+// Probe-style live rate: per machine and per node, from the one-second reports (the panel's own
+// sampler, and each agent's /live push), falling back to the last check-in for older agents.
+// Only healthy machines count, the same rule as the dashboard counter.
+function liveRates(){
+  const machinesOut={},nodesOut={};let total=0,active=0;
+  const add=(id,mbps,nodes,conns)=>{const own={};mbps=Number(mbps)||0;total+=mbps;conns=Number(conns)||0;active+=conns;
+    for(const n of nodes||[]){const v=Number(n.currentMbps)||0;own[n.id]=v;nodesOut[n.id]=Math.round(((nodesOut[n.id]||0)+v)*10)/10;}
+    machinesOut[id]={mbps,active:conns,nodes:own};};
+  const localRecord=store.data.agents.find(agent=>agent.id===LOCAL_AGENT_ID)||{id:LOCAL_AGENT_ID},local=agentView(localRecord);
+  if(local.status==='online'&&local.proxyHealthy){const v=metrics.liveView();add(LOCAL_AGENT_ID,v.totalMbps,v.nodes,v.active);}
+  for(const agent of store.data.agents){if(agent.id===LOCAL_AGENT_ID||remoteAgentStatus(agent)!=='online'||agent.proxyHealthy!==true)continue;
+    if(liveFresh(agent))add(agent.id,agent.live.totalMbps,agent.live.nodes,agent.live.active);
+    else add(agent.id,Number(agent.telemetry?.perf?.currentMbps)||0,agent.telemetry?.nodes,agent.telemetry?.active);}
+  total=Math.round(total*10)/10;rateHistory.record(total);
+  return{at:Date.now(),total,active,machines:machinesOut,nodes:nodesOut};
+}
+// Every open dashboard shares one build of each update instead of rebuilding it per connection.
+const dashboardClients=new Set();
+let dashboardTimer=null,dashboardSentAt=0,liveTimer=null,rateSentAt=0;
+function broadcast(event,data){if(!dashboardClients.size)return;const frame=`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;for(const res of dashboardClients)res.write(frame);}
+function pushDashboard(){clearTimeout(dashboardTimer);dashboardTimer=null;dashboardSentAt=Date.now();broadcast('dashboard',dashboardSnapshot());}
+function pushRate(){clearTimeout(liveTimer);liveTimer=null;rateSentAt=Date.now();broadcast('rate',liveRates());}
+// The rate goes out within a quarter second of each report; the full dashboard (counters, health,
+// startup times) at most every 3 seconds, since nothing on it needs to move faster than that.
+const DASHBOARD_GAP_MS=3000,RATE_GAP_MS=250;
+function scheduleDashboard(){if(dashboardTimer||!dashboardClients.size)return;dashboardTimer=setTimeout(pushDashboard,Math.max(0,DASHBOARD_GAP_MS-(Date.now()-dashboardSentAt)));dashboardTimer.unref?.();}
+function scheduleRate(){if(liveTimer||!dashboardClients.size)return;liveTimer=setTimeout(pushRate,Math.max(0,RATE_GAP_MS-(Date.now()-rateSentAt)));liveTimer.unref?.();}
+metrics.subscribe(scheduleDashboard);telemetryListeners.add(scheduleDashboard);rateListeners.add(scheduleRate);
+setInterval(()=>{if(dashboardClients.size)pushDashboard()},15000).unref?.();
 // Full per-node viewer roster (IP + device), merged and de-duplicated across every machine serving it.
 function accessSnapshot(){
   const {machines}=machineTelemetryList();
@@ -257,7 +293,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   }
   if (req.method === 'GET' && rel === '/routes') return json(res,200,{routes:store.data.routes.map(publicRoute).sort((a,b)=>a.sortOrder-b.sortOrder||Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name))});
   // Sort is stable, so machines that never got an explicit order keep their registration order.
-  if (req.method === 'GET' && rel === '/agents') return json(res,200,{panelVersion:APP_VERSION,panelBuild:buildId(),agents:store.data.agents.map(agentView).sort((a,b)=>a.sortOrder-b.sortOrder)});
+  if (req.method === 'GET' && rel === '/agents') return json(res,200,{panelVersion:APP_VERSION,panelBuild:buildId(),agents:store.data.agents.map(a=>{const v=agentView(a);return{...v,telemetry:slimTelemetry(v.telemetry)}}).sort((a,b)=>a.sortOrder-b.sortOrder)});
   if (req.method === 'POST' && rel === '/agents/enrollment') {const b=await body(req),issued=issueEnrollment(store.data,{name:b.name,domain:b.domain,routeIds:b.routeIds});let command;try{command=enrollmentInstallCommand({publicBaseUrl:cfg.publicBaseUrl,token:issued.token,name:issued.record.name,domain:issued.record.domain,email:store.data.settings.certificateEmail});}catch(error){store.data.enrollmentTokens=store.data.enrollmentTokens.filter(item=>item!==issued.record);throw error;}store.audit('agent.enrollment_created',ip(req),issued.record.id);return json(res,201,{expiresAt:issued.record.expiresAt,command,uninstallCommand:'sudo aegis-relay-agent uninstall'});}
   if (req.method === 'GET' && rel === '/dashboard') return json(res,200,dashboardSnapshot());
   if (req.method === 'GET' && rel === '/access') return json(res,200,{nodes:accessSnapshot()});
@@ -266,13 +302,9 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   if (req.method === 'GET' && rel === '/notifications') return json(res,200,notifier.view());
   if (req.method === 'PUT' && rel === '/notifications') {const b=await body(req),result=notifier.configure(b);store.audit('notifications.updated',ip(req));return json(res,200,result);}
   if (req.method === 'POST' && rel === '/notifications/test') {await notifier.test();store.audit('notifications.tested',ip(req));return json(res,200,{ok:true});}
-  if (req.method === 'GET' && rel === '/events') {res.writeHead(200,headers({'content-type':'text/event-stream','connection':'keep-alive'}));const send=()=>{lastSent=Date.now();if(coalesce){clearTimeout(coalesce);coalesce=null}res.write(`event: dashboard\ndata: ${JSON.stringify(dashboardSnapshot())}\n\n`)};
-    // metrics.emit() fires once per proxied request. Rebuilding and serialising the whole dashboard
-    // that often ran a full aggregation on the event loop that is streaming media, so coalesce
-    // bursts into at most one update a second.
-    let lastSent=0,coalesce=null;
-    const schedule=()=>{if(coalesce)return;coalesce=setTimeout(send,Math.max(0,1000-(Date.now()-lastSent)));coalesce.unref?.()};
-    send();const off=metrics.subscribe(schedule),timer=setInterval(send,15000);telemetryListeners.add(schedule);req.on('close',()=>{off();telemetryListeners.delete(schedule);clearInterval(timer);if(coalesce)clearTimeout(coalesce)});return;}
+  if (req.method === 'GET' && rel === '/events') {res.writeHead(200,headers({'content-type':'text/event-stream','connection':'keep-alive'}));
+    res.write(`event: dashboard\ndata: ${JSON.stringify(dashboardSnapshot())}\n\n`);res.write(`event: rate\ndata: ${JSON.stringify(liveRates())}\n\n`);
+    dashboardClients.add(res);req.on('close',()=>dashboardClients.delete(res));return;}
   if (req.method === 'GET' && rel === '/export') return json(res,200,{version:1,exportedAt:new Date().toISOString(),routes:store.data.routes.map(r=>{const x=publicRoute(r);delete x.id;delete x.createdAt;delete x.updatedAt;return x})});
   if (req.method === 'POST' && rel === '/import') {const b=await body(req),items=Array.isArray(b.routes)?b.routes.slice(0,50):[];const credentials=[],errors=[];for(const item of items){try{const alias=checkedAlias(item.alias);if(store.data.routes.some(r=>r.alias===alias))throw new Error('alias already exists');const allowPrivate=item.allowPrivate===true,upstreams=await validateUpstreamList(item.upstreams||item.upstream,allowPrivate),accessMode=item.accessMode==='alias_only'?'alias_only':'key',accessKey=accessMode==='key'?randomToken(24):'',now=new Date().toISOString();const r={id:randomToken(12),alias,name:String(item.name||alias).slice(0,80),upstreams,allowPrivate,tlsVerify:item.tlsVerify!==false,enabled:item.enabled!==false,accessMode,showOnHome:item.showOnHome===true,clientProfile:cleanProfile(item.clientProfile),streamRewrite:cleanStreamRewrite(item.streamRewrite),tags:cleanTags(item.tags),notes:String(item.notes||'').slice(0,500),favorite:item.favorite===true,sortOrder:numeric(item.sortOrder,-10000,10000),speedLimitMbps:numeric(item.speedLimitMbps,0,100000),mediaDirect:item.mediaDirect===true,priority:item.priority===true,monthlyQuotaGB:numeric(item.monthlyQuotaGB,0,1000000),reminderDays:numeric(item.reminderDays,0,365),accessAlertThreshold:numeric(item.accessAlertThreshold,0,100000),...routeAuthFields(accessKey),createdAt:now,updatedAt:now};store.data.routes.push(r);ensureLocalDeployment(store.data,r.id,now);credentials.push({alias,...credentialsFor(r,accessKey)})}catch(e){errors.push({alias:String(item?.alias||''),error:e.message})}}store.audit('routes.imported',ip(req),`${credentials.length} imported`);(localAgent.reconcile(),agentApi.invalidate());return json(res,200,{imported:credentials.length,credentials,errors});}
   if (req.method === 'GET' && rel === '/diagnostics') return json(res,200,{nodes:getRuntimeStatus(localAgent.routeSource.getRoutes())});

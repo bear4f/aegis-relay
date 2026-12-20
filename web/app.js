@@ -136,7 +136,7 @@ function recordRate(value){
   if(samples.length&&now-samples.at(-1).at<500)samples.pop();
   samples.push({at:now,value});
   // Keep the inspected time and trace fixed, while the live counter keeps updating.
-  if(selected===null)paintRate();
+  if(selected===null&&state.page==='dashboard')paintRate();
 }
 function paintRate(){
   // Only a panel that just started has fewer than two points; say so instead of leaving a chart that looks unloaded.
@@ -1028,9 +1028,8 @@ async function switchPage(page){
   state.page=page;
   $$('#bottom-nav [data-jump]').forEach(b=>b.classList.toggle('active',b.dataset.jump===page));
   $('#bottom-more').classList.toggle('active',!$('#bottom-nav [data-jump].active'));
-  if(page==='traffic'&&state.dashboard)renderTraffic(state.dashboard);
   window.scrollTo(0,0);
-  $$('.page').forEach(x=>x.classList.add('hidden'));$(`#${page}-page`).classList.remove('hidden');$$('[data-page]').forEach(x=>x.classList.toggle('active',x.dataset.page===page));$('#page-title').textContent=titles[page];$('#breadcrumb').textContent=`控制台 / ${titles[page]}`;$('#global-add').style.display=page==='dashboard'?'':'none';closeMenu();if(page==='audit')await loadAudit();if(page==='agents')await loadAgents();if(page==='deployment')await loadDeployment();if(page==='notifications')await loadNotifications();if(page==='account')await loadAccount();if(page==='diagnostics')await loadRuntime();if(page==='access')await loadAccess()}
+  $$('.page').forEach(x=>x.classList.add('hidden'));$(`#${page}-page`).classList.remove('hidden');showDashboard();$$('[data-page]').forEach(x=>x.classList.toggle('active',x.dataset.page===page));$('#page-title').textContent=titles[page];$('#breadcrumb').textContent=`控制台 / ${titles[page]}`;$('#global-add').style.display=page==='dashboard'?'':'none';closeMenu();if(page==='audit')await loadAudit();if(page==='agents')await loadAgents();if(page==='deployment')await loadDeployment();if(page==='notifications')await loadNotifications();if(page==='account')await loadAccount();if(page==='diagnostics')await loadRuntime();if(page==='access')await loadAccess()}
 // Access records are fetched once per visit; the search box and the 疑似共享 switch filter them in
 // place, opening every node and channel that still has a match.
 let accessData=[];
@@ -1101,6 +1100,35 @@ $('#save-notifications').onclick=async()=>{try{await call('/notifications',{meth
 $('#save-certificate-email').onclick=async()=>{try{await call('/deployment',{method:'PUT',body:JSON.stringify({certificateEmail:value('#certificate-email')})});toast('统一证书邮箱已保存');await loadDeployment()}catch(e){toast(e.message,true)}};
 
 
+// Only the visible page is drawn: a hidden dashboard used to be fully re-rendered on every push,
+// which kept the browser busy and made switching between pages sluggish.
+function showDashboard(){
+  if(!state.dashboard)return;
+  if(state.page==='dashboard')renderDashboard(state.dashboard);
+  else if(state.page==='traffic')renderTraffic(state.dashboard);
+}
+// The live rate arrives on its own small event about once a second (probe style); fold it into the
+// last full snapshot so every place that shows a rate reads the same, current number.
+function mergeLive(data){
+  const live=state.live;if(!data||!live||Date.now()-live.receivedAt>5000)return;
+  for(const m of data.machines||[]){const r=live.machines?.[m.id];if(!r||!m.telemetry)continue;
+    m.telemetry.perf={...(m.telemetry.perf||{}),currentMbps:r.mbps};if(r.active!==undefined)m.telemetry.active=r.active;
+    for(const n of m.telemetry.nodes||[])if(n.id in (r.nodes||{}))n.currentMbps=r.nodes[n.id];}
+  for(const n of data.nodes||[])n.currentMbps=live.nodes?.[n.id]||0;
+}
+function applyLive(live){
+  state.live={...live,receivedAt:Date.now()};
+  const data=state.dashboard;if(!data)return;
+  mergeLive(data);
+  const machines=data.machines||[],available=!machines.length||machines.some(m=>healthy(m)&&m.telemetry);
+  if(available)recordRate(live.total);
+  if(state.page==='dashboard'){
+    figure('#current-rate',available?rateText(live.total,true):'—');
+    write($('#m-active'),available?String(live.active||0):'—');
+    renderMachines(machines,data);
+    renderRouteMap(machines);
+  }else if(state.page==='traffic')renderTraffic(data);
+}
 let eventController,retryTimer;
 function setConnection(live){
   const el=$('#live-state');
@@ -1125,12 +1153,14 @@ async function streamDashboard(){
       const chunks=buffer.split(/\r?\n\r?\n/);
       buffer=chunks.pop();
       for(const chunk of chunks){
-        const line=chunk.split(/\r?\n/).find(x=>x.startsWith('data:'));
+        const lines=chunk.split(/\r?\n/),line=lines.find(x=>x.startsWith('data:'));
         if(!line||controller.signal.aborted)continue;
-        state.dashboard=JSON.parse(line.slice(5));
+        const event=(lines.find(x=>x.startsWith('event:'))||'event: dashboard').slice(6).trim();
         setConnection(true);
-        renderDashboard(state.dashboard);
-        if(state.page==='traffic')renderTraffic(state.dashboard);
+        if(event==='rate'){applyLive(JSON.parse(line.slice(5)));continue}
+        state.dashboard=JSON.parse(line.slice(5));
+        mergeLive(state.dashboard);
+        showDashboard();
       }
     }
   }catch(error){

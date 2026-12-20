@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
-import { AgentApi, agentRequestInput, consumeEnrollment, enrollmentDigest, enrollmentInstallCommand, issueEnrollment, panelResponseInput } from '../src/agent-api.js';
+import { AgentApi, agentRequestInput, cleanLive, liveFresh, consumeEnrollment, enrollmentDigest, enrollmentInstallCommand, issueEnrollment, panelResponseInput } from '../src/agent-api.js';
 import { openAgentSnapshot } from '../src/agent-config.js';
 
 const publicDer=key=>key.export({format:'der',type:'spki'}).toString('base64url');
@@ -126,4 +126,18 @@ test('the agent card flags a machine whose code differs from the panel even when
   assert.match(js,/面板已更新，这台机器的代理程序还是旧代码/);
   const api=fs.readFileSync(new URL('../src/agent-api.js',import.meta.url),'utf8');
   assert.match(api,/agent\.agentBuild=isBuildId\(parsed\.agentBuild\)\?parsed\.agentBuild:''/);
+});
+
+test('the one-second live rate is signed, sanitized and reported to the panel at once',async()=>{
+  const data={routes:[],agents:[],deployments:[],enrollmentTokens:[],controlPlane:{}},store={data,save(){},audit(){}};let heard=0;
+  const api=new AgentApi({store,version:'1.0.0',onLive:()=>heard++}),issued=issueEnrollment(data,{name:'SJC'}),sign=crypto.generateKeyPairSync('ed25519'),box=crypto.generateKeyPairSync('x25519');
+  const enrollResponse=response();await api.handle(request('/api/agent/v1/enroll',JSON.stringify({protocolVersion:1,requestNonce:'enrollment-request-nonce',token:issued.token,agent:{signPublicKey:publicDer(sign.publicKey),boxPublicKey:publicDer(box.publicKey),agentVersion:'1.0.0',capabilities:[]},machine:{hostname:'sjc'}}),{'content-type':'application/json'}),enrollResponse);
+  const agentId=JSON.parse(enrollResponse.raw).agentId,body=JSON.stringify({totalMbps:96.44,active:2,nodes:[{id:'n1',currentMbps:96.44,active:2},{id:'n2',currentMbps:-5,active:'x'},{bad:true}]});
+  const res=response();await api.handle(request('/api/agent/v1/live',body,{'content-type':'application/json',...signedHeaders({method:'POST',path:'/api/agent/v1/live',agentId,privateKey:sign.privateKey,body:Buffer.from(body),nonce:'live-nonce-0123456789ab'})}),res);
+  assert.equal(res.status,200);assert.equal(heard,1);
+  const live=data.agents[0].live;assert.equal(live.totalMbps,96.4);assert.deepEqual(live.nodes,[{id:'n1',currentMbps:96.4,active:2},{id:'n2',currentMbps:0,active:0}]);assert.ok(liveFresh(data.agents[0]));
+  assert.equal(liveFresh({live:{at:Date.now()-5000}}),false);
+  // unsigned pushes are refused
+  const forged=response();await api.handle(request('/api/agent/v1/live',body,{'content-type':'application/json','x-aegis-agent-id':agentId}),forged);assert.equal(forged.status,401);
+  assert.equal(cleanLive([]),null);assert.equal(cleanLive(null),null);
 });

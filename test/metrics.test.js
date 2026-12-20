@@ -54,9 +54,9 @@ test('playback quality: TTFB percentiles, live rate, sustained peak and per-stre
   let node=metrics.snapshot([route]).nodes[0];
   assert.equal(node.ttfbSamples,1);assert.ok(node.ttfbP50>=15&&node.ttfbP50<1000,`ttfb ${node.ttfbP50}`);
   assert.equal(node.currentMbps,16.8);assert.equal(node.peakMbps,16.8);assert.ok(node.peakAt>0);
-  now+=1000;metrics.sample(1000); // idle second: the 3-second average eases down, peak stays
+  now+=1000;metrics.sample(1000); // idle second: the 2-second average eases down, peak stays
   node=metrics.snapshot([route]).nodes[0];
-  assert.equal(node.currentMbps,11.2);assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
+  assert.equal(node.currentMbps,8.4);assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
   await new Promise(r=>setTimeout(r,1010));
   done(206,0);
   node=metrics.snapshot([route]).nodes[0];
@@ -97,4 +97,16 @@ test('a player reading in short abandoned chunks is counted at its real pace, no
     for(let i=0;i<10;i++){const c=m.begin(route,{playback:true});c.addBytes(5*MiB);now+=800;c.clientAborted();c(206,0,false);if(i%5===4){now+=1000;m.sample(1000);rates.push(m.snapshot([route]).nodes[0].currentMbps);}}
     for(const r of rates)assert.ok(r>5&&r<60,`rate ${r}`);
   }finally{clearInterval(m.sampler)}
+});
+
+test('every sample tick is announced with a small live view, including the last one that reads zero',()=>{
+  let now=0;const store={data:{},save(){}},metrics=new Metrics(store,{clock:()=>now}),route={id:'lv',alias:'lv'},seen=[];
+  const off=metrics.onTick(()=>seen.push(metrics.liveView()));
+  const done=metrics.begin(route,{playback:true});
+  for(let i=0;i<3;i++){done.addBytes(1024*1024);now+=1000;metrics.sample(1000);}
+  assert.equal(seen.length,3);assert.equal(seen.at(-1).active,1);assert.equal(seen.at(-1).nodes[0].id,'lv');assert.ok(seen.at(-1).totalMbps>0);
+  done(206,0);metrics.sample(1000);metrics.sample(1000);
+  assert.equal(seen.at(-1).totalMbps,0);assert.equal(seen.at(-1).active,0);
+  off();metrics.sample(1000);assert.equal(seen.length,5);
+  clearInterval(metrics.sampler);
 });
