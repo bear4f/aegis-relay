@@ -49,7 +49,12 @@ export function ensureAgentRegistry(data, at=new Date().toISOString(), {deployAl
 
 export function routesForAgent(data, agentId) {
   const selected=new Set((Array.isArray(data.deployments)?data.deployments:[]).filter(item=>item.agentId===agentId&&item.enabled!==false).map(item=>item.routeId));
-  return (Array.isArray(data.routes)?data.routes:[]).filter(route=>selected.has(route.id));
+  const routes=(Array.isArray(data.routes)?data.routes:[]).filter(route=>selected.has(route.id));
+  // The machine's total bandwidth cap travels inside each of its nodes, so it is covered by the same
+  // signed snapshot (the snapshot body itself only carries nodes). Absent when unset: hashes of
+  // machines without a cap are unchanged.
+  const cap=Number((Array.isArray(data.agents)?data.agents:[]).find(agent=>agent.id===agentId)?.bandwidthMbps||0);
+  return cap>0?routes.map(route=>({...route,machineCapMbps:cap})):routes;
 }
 
 export function routeIdsForAgent(data, agentId) {
@@ -111,6 +116,6 @@ export function publicAgent(agent, data, runtime=null, now=Date.now()) {
     applyState:runtime?.applyState||agent.applyState||'waiting',proxyHealthy:runtime?.proxyHealthy===true||agent.proxyHealthy===true,
     desiredRevision:Number(runtime?.desiredRevision??agent.desiredRevision??0),appliedRevision:Number(runtime?.appliedRevision??agent.appliedRevision??0),
     inSync:runtime?.inSync===true||(Number(agent.desiredRevision||0)===Number(agent.appliedRevision||0)&&agent.applyState==='active'),
-    lastAck:runtime?.lastAck||agent.lastAck||null,error:runtime?.error||agent.error||'',telemetry:runtime?.telemetry||agent.telemetry||null,lastTelemetryAt:runtime?.lastTelemetryAt||agent.lastTelemetryAt||null,canDelete:!local,agentVersion:local?'':String(agent.agentVersion||'')
+    lastAck:runtime?.lastAck||agent.lastAck||null,error:runtime?.error||agent.error||'',telemetry:runtime?.telemetry||agent.telemetry||null,lastTelemetryAt:runtime?.lastTelemetryAt||agent.lastTelemetryAt||null,canDelete:!local,bandwidthMbps:Number(agent.bandwidthMbps||0),agentVersion:local?'':String(agent.agentVersion||'')
   };
 }

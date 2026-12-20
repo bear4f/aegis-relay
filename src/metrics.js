@@ -35,10 +35,12 @@ function percentile(values, p) {
   return Math.round(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]);
 }
 function pushRing(list, value, cap) { list.push(value); if (list.length > cap) list.shift(); }
-function newPerf() { return { ttfb: [], streams: [], currentMbps: 0, peakMbps: 0, peakAt: 0, lastBytes: null }; }
+function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], first: [], warm: [], currentMbps: 0, peakMbps: 0, peakAt: 0, lastBytes: null }; }
 function perfView(perf) {
   const avg = perf.streams.length ? Math.round(perf.streams.reduce((sum, value) => sum + value, 0) / perf.streams.length * 10) / 10 : 0;
-  return { ttfbP50: percentile(perf.ttfb, 0.5), ttfbP90: percentile(perf.ttfb, 0.9), ttfbSamples: perf.ttfb.length, currentMbps: perf.currentMbps, peakMbps: perf.peakMbps, peakAt: perf.peakAt, avgMbps: avg, avgSamples: perf.streams.length };
+  return { ttfbP50: percentile(perf.ttfb, 0.5), ttfbP90: percentile(perf.ttfb, 0.9), ttfbSamples: perf.ttfb.length, currentMbps: perf.currentMbps, peakMbps: perf.peakMbps, peakAt: perf.peakAt, avgMbps: avg, avgSamples: perf.streams.length,
+    connectP50: percentile(perf.connect, 0.5), waitP50: percentile(perf.wait, 0.5), firstP50: percentile(perf.first, 0.5), phaseSamples: perf.connect.length,
+    warmRate: perf.warm.length ? Math.round(perf.warm.reduce((n, hit) => n + hit, 0) / perf.warm.length * 100) : 0, warmSamples: perf.warm.length };
 }
 
 export class ThrottleTransform extends Transform {
@@ -137,6 +139,10 @@ export class Metrics {
     finish.addBytes=addBytes;
     // Called by the proxy when a successful playback response's headers go out to the player.
     finish.firstByte=()=>{if(!playback||headersAt)return;headersAt=performance.now();const ms=headersAt-started;pushRing(this.perfFor(id).ttfb,ms,TTFB_SAMPLES);pushRing(this.totalPerf.ttfb,ms,TTFB_SAMPLES);};
+    // Called once per successful playback start with its three phases (ms) and whether the origin
+    // socket came warm out of the pool (the pre-warm hit rate).
+    finish.phases=({connect=0,wait=0,first=0,warm=false}={})=>{if(!playback||finish.phased)return;finish.phased=true;
+      for(const perf of [this.perfFor(id),this.totalPerf]){pushRing(perf.connect,Math.max(0,connect),TTFB_SAMPLES);pushRing(perf.wait,Math.max(0,wait),TTFB_SAMPLES);pushRing(perf.first,Math.max(0,first),TTFB_SAMPLES);pushRing(perf.warm,warm?1:0,TTFB_SAMPLES);}};
     return finish;
   }
   snapshot(routes) {

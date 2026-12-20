@@ -11,7 +11,9 @@ const PERF_MS_CAP=600_000;
 function cleanPerf(item){
   return {
     ttfbP50:Math.min(PERF_MS_CAP,counter(item?.ttfbP50)),ttfbP90:Math.min(PERF_MS_CAP,counter(item?.ttfbP90)),ttfbSamples:Math.min(1000,counter(item?.ttfbSamples)),
-    currentMbps:rate(item?.currentMbps),peakMbps:rate(item?.peakMbps),peakAt:counter(item?.peakAt),avgMbps:rate(item?.avgMbps),avgSamples:Math.min(1000,counter(item?.avgSamples))
+    currentMbps:rate(item?.currentMbps),peakMbps:rate(item?.peakMbps),peakAt:counter(item?.peakAt),avgMbps:rate(item?.avgMbps),avgSamples:Math.min(1000,counter(item?.avgSamples)),
+    connectP50:Math.min(PERF_MS_CAP,counter(item?.connectP50)),waitP50:Math.min(PERF_MS_CAP,counter(item?.waitP50)),firstP50:Math.min(PERF_MS_CAP,counter(item?.firstP50)),phaseSamples:Math.min(1000,counter(item?.phaseSamples)),
+    warmRate:Math.min(100,counter(item?.warmRate)),warmSamples:Math.min(1000,counter(item?.warmSamples))
   };
 }
 // Merge several perf summaries (one per machine) into one. TTFB and average rate are sample-weighted;
@@ -24,7 +26,9 @@ export function mergePerf(list){
   return {
     ttfbP50:Math.round(weighted('ttfbP50','ttfbSamples')),ttfbP90:Math.round(weighted('ttfbP90','ttfbSamples')),ttfbSamples:items.reduce((n,x)=>n+x.ttfbSamples,0),
     currentMbps:rate(items.reduce((n,x)=>n+x.currentMbps,0)),peakMbps:top?.peakMbps||0,peakAt:top?.peakAt||0,
-    avgMbps:rate(weighted('avgMbps','avgSamples')),avgSamples:items.reduce((n,x)=>n+x.avgSamples,0)
+    avgMbps:rate(weighted('avgMbps','avgSamples')),avgSamples:items.reduce((n,x)=>n+x.avgSamples,0),
+    connectP50:Math.round(weighted('connectP50','phaseSamples')),waitP50:Math.round(weighted('waitP50','phaseSamples')),firstP50:Math.round(weighted('firstP50','phaseSamples')),phaseSamples:items.reduce((n,x)=>n+x.phaseSamples,0),
+    warmRate:Math.round(weighted('warmRate','warmSamples')),warmSamples:items.reduce((n,x)=>n+x.warmSamples,0)
   };
 }
 

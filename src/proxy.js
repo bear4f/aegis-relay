@@ -8,6 +8,8 @@ import dnsPromises from 'node:dns/promises';
 import { isPrivateIP } from './security.js';
 import { isRouteAuthKey, matchRouteChannel, verifyRouteToken } from './route-auth.js';
 import { ThrottleTransform } from './metrics.js';
+import { MachineThrottle, machineLimiter } from './bandwidth.js';
+import { performance } from 'node:perf_hooks';
 import { collectImage, imageCacheKey, imageCacheLifetime, serveCachedImage, sharedImageCache } from './image-cache.js';
 import { guardedLookup } from './lookup.js';
 
@@ -305,7 +307,7 @@ function waitForDrain(res,source,stall) {
   });
 }
 
-async function pumpMedia(source,res,onBytes,stall) {
+async function pumpMedia(source,res,onBytes,stall,share=null) {
   let armed;
   // Re-arm only when the phase value actually changes (setTimeout on every chunk would be wasteful).
   const arm=()=>{ const v=typeof stall==='function'?stall():stall; if(v!==undefined&&v!==armed){armed=v;source?.socket?.setTimeout?.(v);} };
@@ -313,6 +315,7 @@ async function pumpMedia(source,res,onBytes,stall) {
   for await (const chunk of source) {
     if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});
     if(!chunk.length)continue;
+    if(share){const wait=share.take(chunk.length);if(wait)await new Promise(resolve=>setTimeout(resolve,wait));if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});}
     if(!res.write(chunk))await waitForDrain(res,source,stall);
     onBytes(chunk.length);
     arm();
@@ -577,7 +580,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
     let continuation, vod;
     try { continuation=continuationTarget(found,key); vod=vodTarget(found,incoming.search); }
     catch { res.writeHead(404,{'cache-control':'no-store'});return res.end('not found'); }
-    const {route}=found, playback=continuation?.playback===true||!!vod||isPlaybackPath(found.rest);
+    const {route}=found, playback=continuation?.playback===true||!!vod||isPlaybackPath(found.rest), requestStart=performance.now();
     const configured=continuation?[continuation.target.href]:vod?[vod.target.href]:orderedTargets(route);
     if(metrics&&!metrics.canServe(route)){res.writeHead(509,{'cache-control':'no-store','retry-after':'3600'});return res.end('monthly traffic quota exceeded');}
     const metricDone=metrics?.begin(route,{playback,bytesIn:Number(req.headers['content-length']||0)});
@@ -659,7 +662,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       // transcode starts and paused streams are not killed (Nginx uses proxy_read_timeout 3600s).
       const up=(target.protocol==='https:'?https:http).request(options,upRes=>{
         clearTimeout(connectTimer);
-        const status=upRes.statusCode||502;
+        const status=upRes.statusCode||502,upstreamHeadersAt=performance.now();
         // An abandoned error body is destroyed, not drained: an origin that never finishes a 503 body
         // would otherwise keep that socket (and a pool slot) open behind the retry.
         if (!follow && canRetry && RETRY_STATUS.has(status) && index+1<configured.length) { failMark(route,targetValue,`HTTP ${status}`); upRes.destroy(); return attempt(configured[index+1],index+1); }
@@ -706,21 +709,30 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         // intentionally one-shot so the next segment/seek cannot inherit a poisoned connection.
         // pipe upRes through any transforms, then to the client. `stages` is [source, ...transforms];
         // nothing is ever fully buffered, so the client starts receiving bytes immediately.
+        // Startup broken into where the time went: reaching the origin (connect + TLS, or ~0 on a warm
+        // pooled socket, including any retries before it), the origin preparing headers (Emby opening
+        // or transcoding the file), and the first body bytes leaving the relay.
+        let firstSent=false;
+        const firstChunk=()=>{ firstSent=true; if(!playback||status>=400)return; const at=connectedAt||upstreamHeadersAt; metricDone?.phases?.({connect:at-requestStart,wait:upstreamHeadersAt-at,first:performance.now()-upstreamHeadersAt,warm:up.reusedSocket===true}); };
+        // Machine-wide cap (set per machine in the panel), shared by this machine's playback streams.
+        if(playback)machineLimiter.setCapMbps(route.machineCapMbps||0);
+        const share=playback&&status<300?machineLimiter.open({priority:route.priority===true}):null;
+        if(share)res.once('close',()=>share.close());
         const sendHeaders=()=>{ res.writeHead(status,out);res.flushHeaders?.();if(status<400)metricDone?.firstByte?.(); };
         const deliver=(...stages)=>{
           sendHeaders();
           const done=err=>{ if(err&&!up.destroyed)up.destroy(); finishMetric(); };
           const tail=stages[stages.length-1];
           if(speed>0){
-            const counter=new ThrottleTransform(speed*1024*1024/8,bytes=>{streamed+=bytes;metricDone?.addBytes?.(bytes)});
-            pipeline(...stages,counter,res,done);
+            const counter=new ThrottleTransform(speed*1024*1024/8,bytes=>{if(!firstSent)firstChunk();streamed+=bytes;metricDone?.addBytes?.(bytes)});
+            if(share)pipeline(...stages,counter,new MachineThrottle(share),res,done);else pipeline(...stages,counter,res,done);
           }else{
             // No rate limit means no throttling transform. Count bytes off the last stage (what the
             // client actually receives) with a listener instead of parking a transform in the path.
             // Attach pipeline first: adding a data listener puts a pre-buffered IncomingMessage into
             // flowing mode, so the destination must already be subscribed before accounting begins.
-            pipeline(...stages,res,done);
-            tail.on('data',chunk=>{streamed+=chunk.length;metricDone?.addBytes?.(chunk.length)});
+            if(share){const gate=new MachineThrottle(share);pipeline(...stages,gate,res,done);gate.on('data',chunk=>{if(!firstSent)firstChunk();streamed+=chunk.length;metricDone?.addBytes?.(chunk.length)});}
+            else{pipeline(...stages,res,done);tail.on('data',chunk=>{if(!firstSent)firstChunk();streamed+=chunk.length;metricDone?.addBytes?.(chunk.length)});}
           }
           if(playback)watchPipeline(stages[0]);
         };
@@ -775,13 +787,13 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
           // openResume always dials a fresh clean socket, so resume legs keep the full stall timeout.
           const sourceReused=up.reusedSocket===true;
           const sourceStall=()=>(sourceReused&&streamed<MEDIA_STARTUP_BYTES)?MEDIA_REUSED_PROBATION_MS:MEDIA_STALL_TIMEOUT_MS;
-          const onBytes=bytes=>{streamed+=bytes;metricDone?.addBytes?.(bytes)};
+          const onBytes=bytes=>{if(!firstSent)firstChunk();streamed+=bytes;metricDone?.addBytes?.(bytes)};
           const run=async()=>{
             let current=source,isSource=true,retries=0,lastError=null,marker=streamed,totalResumes=0;
             const resumeTimes=[];
             while(!clientGone&&!res.destroyed&&streamed<plan.length){
               if(current){
-                try{await pumpMedia(current,res,onBytes,isSource?sourceStall:MEDIA_STALL_TIMEOUT_MS);lastError=null;}
+                try{await pumpMedia(current,res,onBytes,isSource?sourceStall:MEDIA_STALL_TIMEOUT_MS,share);lastError=null;}
                 catch(error){lastError=error;}
                 current=null;isSource=false;
               }
@@ -834,6 +846,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         }
       });
       activeUp=up;
+      let connectedAt=0;
       const timeoutError=(message,extra)=>Object.assign(new Error(message),{code:'ETIMEDOUT'},extra);
       const connectTimer=setTimeout(()=>up.destroy(timeoutError('connect timeout')),CONNECT_TIMEOUT_MS);
       connectTimer.unref?.();
@@ -843,11 +856,12 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       // the full patient window so a slow transcode start is never clipped.
       let headerTimer=null;
       const armHeaderTimer=()=>{
-        // Every reused pooled socket on a safe request is on probation — including a first plain GET
-        // with no Range (many players start that way) and API calls such as PlaybackInfo. Silence past
-        // the leash means a dead pooled connection; the request is re-sent once on a clean socket,
-        // which keeps the full patient window, so a slow transcode start is never clipped.
-        const reusedProbation=canRetry&&up.reusedSocket===true;
+        // A reused pooled socket is on probation for API calls (PlaybackInfo, item lists) and for byte
+        // Range playback: silence past the leash means a dead pooled connection, and the request is
+        // re-sent once on a clean socket. Playback without Range is left on the full window: that is
+        // where Emby transcodes (HLS segments, progressive transcode), a slow first byte is normal
+        // there, and re-sending would make the server start a second transcode of the same file.
+        const reusedProbation=canRetry&&up.reusedSocket===true&&(!playback||!!req.headers.range);
         const full=playback?PLAYBACK_HEADER_TIMEOUT_MS:(configured.length>1?FAILOVER_HEADER_TIMEOUT_MS:RESPONSE_HEADER_TIMEOUT_MS);
         const ms=reusedProbation?Math.min(full,playback?MEDIA_REUSED_PROBATION_MS:API_REUSED_PROBATION_MS):full;
         headerTimer=setTimeout(()=>up.destroy(timeoutError('response headers timeout',reusedProbation?{reusedProbation:true}:null)),ms);
@@ -857,13 +871,13 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       up.on('socket',s=>{
         s.setNoDelay(true);s.setKeepAlive(true,15_000);
         armHeaderTimer();
-        if(!s.connecting)return clearTimeout(connectTimer);
+        if(!s.connecting){connectedAt=performance.now();return clearTimeout(connectTimer);}
         // Capture TLS session tickets from every new connection (API and media) so later unpooled
         // playback sockets to the same origin can resume instead of doing a full handshake.
         if(secure)s.on('session',sess=>rememberTlsSession(tlsKey,sess));
         // TCP connect is not enough for HTTPS: keep the guard running until the TLS handshake has
         // completed, otherwise a stalled secureConnect can hold playback for the full idle timeout.
-        s.once(secure?'secureConnect':'connect',()=>clearTimeout(connectTimer));
+        s.once(secure?'secureConnect':'connect',()=>{connectedAt=performance.now();clearTimeout(connectTimer)});
       });
       up.setTimeout(3600_000,()=>up.destroy(new Error('upstream idle timeout')));
       up.on('error',err=>{
