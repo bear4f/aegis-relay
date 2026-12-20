@@ -41,33 +41,27 @@ test('deleting a node drops its counters from the store and active table',()=>{
   assert.deepEqual(Object.keys(store.data.metrics.routes),[]);
   assert.equal(metrics.active.size,0);
 });
-test('playback quality: TTFB percentiles, settled live rate, sustained peak and per-stream average',async()=>{
-  const store={data:{},save(){}},metrics=new Metrics(store),route={id:'q1',alias:'q1'};
+test('playback quality: TTFB percentiles, live rate, sustained peak and per-stream average',async()=>{
+  let now=0;const store={data:{},save(){}},metrics=new Metrics(store,{clock:()=>now}),route={id:'q1',alias:'q1'};
+  const MiB=1024*1024;
   // API requests never feed TTFB.
   const api=metrics.begin(route);api.firstByte();api(200,100);
   const done=metrics.begin(route,{playback:true});
   await new Promise(r=>setTimeout(r,20));
   done.firstByte();done.firstByte(); // idempotent
-  done.addBytes(2*1024*1024);
-  metrics.sample(1000); // 2 MiB in the last second, not settled yet
+  // a viewer that keeps up: no stock builds, so once measured every byte counts
+  for(let second=0;second<4;second++){done.addBytes(2*MiB);now+=1000;metrics.sample(1000);}
   let node=metrics.snapshot([route]).nodes[0];
   assert.equal(node.ttfbSamples,1);assert.ok(node.ttfbP50>=15&&node.ttfbP50<1000,`ttfb ${node.ttfbP50}`);
-  assert.equal(node.currentMbps,0,'a second is shown only once it has settled');
-  done.addBytes(2*1024*1024);
-  metrics.sample(1000); // first second settles
-  node=metrics.snapshot([route]).nodes[0];
-  assert.equal(node.currentMbps,16.8);
-  metrics.sample(1000); // second second settles: two 16.8 seconds make the first sustained peak
-  node=metrics.snapshot([route]).nodes[0];
-  assert.equal(node.peakMbps,16.8);assert.ok(node.peakAt>0);
-  metrics.sample(1000); // idle second settles: current drops, peak stays
+  assert.equal(node.currentMbps,16.8);assert.equal(node.peakMbps,16.8);assert.ok(node.peakAt>0);
+  now+=1000;metrics.sample(1000); // idle second: current drops, peak stays
   node=metrics.snapshot([route]).nodes[0];
   assert.equal(node.currentMbps,0);assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
   await new Promise(r=>setTimeout(r,1010));
   done(206,0);
   node=metrics.snapshot([route]).nodes[0];
-  assert.equal(node.avgSamples,1);assert.ok(node.avgMbps>0&&node.avgMbps<34,`avg ${node.avgMbps}`);
-  metrics.sample(1000);assert.equal(metrics.sampler,null,'sampler stops once nothing moves');
+  assert.equal(node.avgSamples,1);assert.ok(node.avgMbps>0&&node.avgMbps<70,`avg ${node.avgMbps}`);
+  now+=1000;metrics.sample(1000);assert.equal(metrics.sampler,null,'sampler stops once nothing moves');
   const snap=metrics.snapshot([route]);assert.equal(snap.perf.ttfbSamples,1);assert.equal(snap.perf.peakMbps,16.8);
 });
 test('short playback bodies do not skew the average rate',()=>{
@@ -77,31 +71,30 @@ test('short playback bodies do not skew the average rate',()=>{
   clearInterval(metrics.sampler);
 });
 
-test('bytes of a request the player abandons within seconds are taken back out of the live rate',async()=>{
-  const {Metrics}=await import('../src/metrics.js');
-  const m=new Metrics({data:{},save(){}}),route={id:'r',alias:'r',enabled:true};
+test('a stream that fills the pipe and is abandoned counts only what the viewer received',()=>{
+  let now=0;const MiB=1024*1024,m=new Metrics({data:{},save(){}},{clock:()=>now}),route={id:'r',alias:'r',enabled:true};
   try{
-    const kept=m.begin(route,{playback:true});
-    const probe=m.begin(route,{playback:true});
-    probe.addBytes(40*1024*1024);probe.clientAborted();probe(206,0,false);   // buffered, never watched
-    kept.addBytes(1.25*1024*1024);m.sample(1000);                              // 10 Mbps really delivered
-    kept.addBytes(1.25*1024*1024);m.sample(1000);
+    const s=m.begin(route,{playback:true});
+    s.addBytes(8*MiB);                                   // the pipe fills at once
+    for(let i=0;i<5;i++){now+=1000;s.addBytes(1.25*MiB);m.sample(1000);}   // then the viewer's 10 Mbps
+    s.clientAborted();s(206,0,false);
+    now+=1000;m.sample(1000);
     const perf=m.snapshot([route]).nodes[0];
-    assert.ok(perf.currentMbps>9&&perf.currentMbps<11,`current ${perf.currentMbps}`);
-    assert.ok(perf.peakMbps<11,`peak ${perf.peakMbps}`);
-    assert.equal(m.snapshot([route]).nodes[0].bytesOut,40*1024*1024+2.5*1024*1024,'traffic totals still count every byte');
-    kept(206,0,false);
+    assert.equal(perf.bytesOut,8*MiB+5*1.25*MiB,'traffic totals still count every byte');
+    assert.ok(perf.peakMbps<12,`peak ${perf.peakMbps}`);
   }finally{clearInterval(m.sampler)}
 });
 
-test('a probe aborted after it was already sampled is still removed before the sample settles',async()=>{
-  const {Metrics}=await import('../src/metrics.js');
-  const m=new Metrics({data:{},save(){}}),route={id:'r',alias:'r',enabled:true};
+test('a player reading in short abandoned chunks is counted at its real pace, not zero and not the buffer',()=>{
+  let now=0;const MiB=1024*1024,m=new Metrics({data:{},save(){}},{clock:()=>now}),route={id:'r',alias:'r',enabled:true};
   try{
-    const probe=m.begin(route,{playback:true});
-    probe.addBytes(30*1024*1024);m.sample(1000);        // counted into the unsettled second
-    probe.clientAborted();probe(206,0,false);
-    m.sample(1000);
-    assert.equal(m.snapshot([route]).perf.peakMbps,0);
+    // teach the pipe size with one measured stream: 4 MiB stock, then 10 Mbps
+    const first=m.begin(route,{playback:true});first.addBytes(4*MiB);
+    for(let i=0;i<3;i++){now+=1000;first.addBytes(1.25*MiB);m.sample(1000);}
+    first.clientAborted();first(206,0,false);
+    // now chunks of 0.8 s: each fills the 4 MiB pipe, delivers 1 MiB, and is dropped
+    const rates=[];
+    for(let i=0;i<10;i++){const c=m.begin(route,{playback:true});c.addBytes(5*MiB);now+=800;c.clientAborted();c(206,0,false);if(i%5===4){now+=1000;m.sample(1000);rates.push(m.snapshot([route]).nodes[0].currentMbps);}}
+    for(const r of rates)assert.ok(r>5&&r<60,`rate ${r}`);
   }finally{clearInterval(m.sampler)}
 });
