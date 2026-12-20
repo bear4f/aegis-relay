@@ -19,6 +19,7 @@ import { isRouteAuthKey, newRouteAuthKey, ROUTE_AUTH_VERSION, routeChannels, rou
 import { LocalAgent } from './local-agent.js';
 import { agentEntryUrl, deploymentId, ensureLocalDeployment, LOCAL_AGENT_ID, normalizeAgentDomain, publicAgent, removeRouteDeployments, replaceAgentDeployments, routeEntryBaseUrl } from './agent-registry.js';
 import { AgentApi, enrollmentInstallCommand, issueEnrollment, normalizeCertificateEmail } from './agent-api.js';
+import { buildId } from './build-id.js';
 import { aggregateTelemetry, dashboardNodes, mergePerf, sanitizeTelemetry, telemetryFromMetrics } from './telemetry.js';
 import { activeLocalDomain, baseHostname, domainRequestRole, readDomainStatus, requestDomainSwitch } from './domain-control.js';
 import { qrRows } from './qr.js';
@@ -62,7 +63,7 @@ function panelAsset(body,type){const buf=Buffer.isBuffer(body)?body:Buffer.from(
 const fontFiles = new Map(fs.readdirSync(path.join(ROOT,'web','fonts')).filter(name=>/^[a-z0-9-]+\.woff2$/.test(name)).map(name=>{const body=fs.readFileSync(path.join(ROOT,'web','fonts',name));return [name,{body,hash:assetHash(body)}]}));
 const fontStylesheet = panelAsset(fs.readFileSync(path.join(ROOT,'web','fonts.css'),'utf8').replace(/url\(fonts\/([a-z0-9-]+\.woff2)\)/g,(m,name)=>fontFiles.has(name)?`url(fonts/${name}?v=${fontFiles.get(name).hash})`:m),'text/css; charset=utf-8');
 const staticAssets = new Map([['/app.js',panelAsset(fs.readFileSync(path.join(ROOT,'web','app.js')),'text/javascript; charset=utf-8')],['/style.css',panelAsset(fs.readFileSync(path.join(ROOT,'web','style.css')),'text/css; charset=utf-8')],['/help.css',panelAsset(fs.readFileSync(path.join(ROOT,'web','help.css')),'text/css; charset=utf-8')],['/fonts.css',fontStylesheet]]);
-const ui = panelAsset(fs.readFileSync(path.join(ROOT, 'web', 'index.html'),'utf8').replace('APP_JS',`app.js?v=${staticAssets.get('/app.js').hash}`).replace('STYLE_CSS',`style.css?v=${staticAssets.get('/style.css').hash}`).replace('HELP_CSS',`help.css?v=${staticAssets.get('/help.css').hash}`).replace('href="fonts.css"',`href="fonts.css?v=${fontStylesheet.hash}"`).replace(/href="fonts\/([a-z0-9-]+\.woff2)"/g,(m,name)=>fontFiles.has(name)?`href="fonts/${name}?v=${fontFiles.get(name).hash}"`:m).replaceAll('APP_VERSION',APP_VERSION),'text/html; charset=utf-8');
+const ui = panelAsset(fs.readFileSync(path.join(ROOT, 'web', 'index.html'),'utf8').replace('APP_JS',`app.js?v=${staticAssets.get('/app.js').hash}`).replace('STYLE_CSS',`style.css?v=${staticAssets.get('/style.css').hash}`).replace('HELP_CSS',`help.css?v=${staticAssets.get('/help.css').hash}`).replace('href="fonts.css"',`href="fonts.css?v=${fontStylesheet.hash}"`).replace(/href="fonts\/([a-z0-9-]+\.woff2)"/g,(m,name)=>fontFiles.has(name)?`href="fonts/${name}?v=${fontFiles.get(name).hash}"`:m).replaceAll('APP_VERSION',buildId()?`${APP_VERSION} · ${buildId().slice(0,7)}`:APP_VERSION),'text/html; charset=utf-8');
 function acceptedEncoding(req){const accept=String(req?.headers?.['accept-encoding']||'');return /\bbr\b/.test(accept)?'br':/\bgzip\b/.test(accept)?'gzip':''}
 function sendAsset(req,res,asset,cacheControl){const enc=acceptedEncoding(req),body=enc?asset[enc]:asset.body;res.writeHead(200,headers({'content-type':asset.type,'cache-control':cacheControl,vary:'accept-encoding','content-length':body.length,...(enc?{'content-encoding':enc}:{})}));res.end(body)}
 const CACHE_FOREVER='public, max-age=31536000, immutable';
@@ -256,7 +257,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   }
   if (req.method === 'GET' && rel === '/routes') return json(res,200,{routes:store.data.routes.map(publicRoute).sort((a,b)=>a.sortOrder-b.sortOrder||Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name))});
   // Sort is stable, so machines that never got an explicit order keep their registration order.
-  if (req.method === 'GET' && rel === '/agents') return json(res,200,{panelVersion:APP_VERSION,agents:store.data.agents.map(agentView).sort((a,b)=>a.sortOrder-b.sortOrder)});
+  if (req.method === 'GET' && rel === '/agents') return json(res,200,{panelVersion:APP_VERSION,panelBuild:buildId(),agents:store.data.agents.map(agentView).sort((a,b)=>a.sortOrder-b.sortOrder)});
   if (req.method === 'POST' && rel === '/agents/enrollment') {const b=await body(req),issued=issueEnrollment(store.data,{name:b.name,domain:b.domain,routeIds:b.routeIds});let command;try{command=enrollmentInstallCommand({publicBaseUrl:cfg.publicBaseUrl,token:issued.token,name:issued.record.name,domain:issued.record.domain,email:store.data.settings.certificateEmail});}catch(error){store.data.enrollmentTokens=store.data.enrollmentTokens.filter(item=>item!==issued.record);throw error;}store.audit('agent.enrollment_created',ip(req),issued.record.id);return json(res,201,{expiresAt:issued.record.expiresAt,command,uninstallCommand:'sudo aegis-relay-agent uninstall'});}
   if (req.method === 'GET' && rel === '/dashboard') return json(res,200,dashboardSnapshot());
   if (req.method === 'GET' && rel === '/access') return json(res,200,{nodes:accessSnapshot()});

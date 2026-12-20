@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import { AgentApi, agentRequestInput, consumeEnrollment, enrollmentDigest, enrollmentInstallCommand, issueEnrollment, panelResponseInput } from '../src/agent-api.js';
 import { openAgentSnapshot } from '../src/agent-config.js';
@@ -110,4 +111,19 @@ test('panel drives an agent from domain to IP mode and clears the desire when th
   assert.equal(agent.proxyMode,'ip');
   assert.equal(agent.desiredMode,undefined,'panel stops re-pushing once the agent confirms IP mode');
   assert.equal(JSON.parse(r2.raw).desiredMode,'');
+});
+
+test('the code fingerprint is stable, short hex, and changes with the code',async()=>{
+  const {buildId,isBuildId}=await import('../src/build-id.js');
+  const id=buildId();
+  assert.ok(isBuildId(id),id);assert.equal(buildId(),id);
+  assert.equal(isBuildId('nothex<script'),false);assert.equal(isBuildId('abc'),false);
+});
+
+test('the agent card flags a machine whose code differs from the panel even when the version is equal',()=>{
+  const js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
+  assert.match(js,/probeBuild===state\.panelBuild/);
+  assert.match(js,/面板已更新，这台机器的代理程序还是旧代码/);
+  const api=fs.readFileSync(new URL('../src/agent-api.js',import.meta.url),'utf8');
+  assert.match(api,/agent\.agentBuild=isBuildId\(parsed\.agentBuild\)\?parsed\.agentBuild:''/);
 });

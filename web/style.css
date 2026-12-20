@@ -804,3 +804,4 @@ b.lat{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;wh
 .split-legend b{width:8px;height:8px;border-radius:2px;display:inline-block}
 .split-legend strong{font-variant-numeric:tabular-nums;color:var(--text);font-weight:600;margin-left:2px}
 @media (prefers-reduced-motion:reduce){.split-bar i{transition:none}}
+.build-id{font-family:var(--mono);font-size:.86em;font-weight:500;color:var(--text-3)}
