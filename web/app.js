@@ -1132,7 +1132,10 @@ async function loadIconLibrary(id){
 }
 // Library names are mostly English while node names are often Chinese, so when the name finds
 // nothing the client path (e.g. magpie) is tried before falling back to the whole library.
-const iconHits=(q,all)=>q?all.filter(x=>x.key.includes(q)||(x.key.length>=2&&q.includes(x.key))):[];
+// Best matches first: exact, then names starting with the query, then a word inside the name
+// starting with it (so 「UH」 lists UHD before shouhou), then any other containment.
+const iconScore=(q,key)=>key===q?0:key.startsWith(q)?1:new RegExp('(^|[^a-z0-9])'+q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).test(key)?2:key.includes(q)?3:key.length>=2&&q.includes(key)?4:9;
+const iconHits=(q,all)=>q?all.map(x=>({...x,score:iconScore(q,x.key)})).filter(x=>x.score<9).sort((a,b)=>a.score-b.score||a.key.length-b.key.length):[];
 function guessIconSearch(){
   const current=value('#icon-search').trim();if(current&&!(picker.guesses||[]).includes(current))return;
   const all=picker.icons.map(name=>({key:String(name).toLowerCase()})),hit=(picker.guesses||[]).find(g=>iconHits(g.toLowerCase(),all).length);
@@ -1154,7 +1157,7 @@ function watchThumbs(){
   $$('#icon-grid img[data-src]').forEach(img=>thumbs.observer.observe(img));
 }
 function pumpThumbs(gen){
-  while(gen===thumbs.gen&&thumbs.active<4&&thumbs.queue.length){
+  while(gen===thumbs.gen&&thumbs.active<8&&thumbs.queue.length){
     const img=thumbs.queue.shift();if(!img.isConnected)continue;thumbs.active++;
     const done=()=>{thumbs.active--;pumpThumbs(thumbs.gen)};
     img.onload=done;

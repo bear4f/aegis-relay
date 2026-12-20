@@ -43,6 +43,8 @@ export function normalizeLibraryUrl(value) {
   return url.href;
 }
 
+// Thumbnails come in bursts from the same few hosts: reusing TLS connections saves a handshake per image.
+const agents = { 'https:':new https.Agent({ keepAlive:true, maxSockets:8, maxFreeSockets:8, timeout:30_000 }), 'http:':new http.Agent({ keepAlive:true, maxSockets:8, maxFreeSockets:8, timeout:30_000 }) };
 export function fetchBounded(target, { maxBytes, accept = '*/*', timeout = 12_000, redirects = 3 } = {}) {
   return new Promise((resolve, reject) => {
     let url; try { url = new URL(String(target || '')); } catch { return reject(new Error('地址无效')); }
@@ -51,7 +53,7 @@ export function fetchBounded(target, { maxBytes, accept = '*/*', timeout = 12_00
     const literal = url.hostname.replace(/^\[|\]$/g, '');
     if (net.isIP(literal) && isPrivateIP(literal)) return reject(new Error('该地址指向受保护的内网地址，已拒绝'));
     const transport = url.protocol === 'https:' ? https : http;
-    const req = transport.request(url, { method:'GET', headers:{ accept, 'user-agent':'AegisRelay-Icon/1' }, timeout, lookup:guardedLookup(false) }, res => {
+    const req = transport.request(url, { method:'GET', headers:{ accept, 'user-agent':'AegisRelay-Icon/1' }, timeout, lookup:guardedLookup(false), agent:agents[url.protocol] }, res => {
       const status = res.statusCode || 0;
       if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
         res.resume();
@@ -90,21 +92,67 @@ export function parseLibrary(text) {
   return { name:String(data?.name || '').slice(0, 60), icons };
 }
 
-const THUMB_CONCURRENCY = 4, THUMB_RETRY_MS = 60_000;
+const THUMB_CONCURRENCY = 8, BACKGROUND_CONCURRENCY = 3, THUMB_RETRY_MS = 60_000, DISK_CACHE_BYTES = 96 * 1024 * 1024;
 export class NodeIcons {
-  constructor({ dir, fetch = fetchBounded, now = () => Date.now() } = {}) {
-    this.dir = dir; this.fetch = fetch; this.now = now;
+  constructor({ dir, fetch = fetchBounded, now = () => Date.now(), warm = true } = {}) {
+    this.dir = dir; this.fetch = fetch; this.now = now; this.warmEnabled = warm;
     this.libraries = new Map(); this.pending = new Map();
     this.thumbs = new Map(); this.thumbBytes = 0;
-    // Opening a library asks for dozens of thumbnails at once; going to GitHub with all of them in
-    // parallel gets the panel throttled or timed out. Share in-flight downloads, run a few at a time,
-    // and remember a failure briefly instead of retrying it on every scroll.
-    this.thumbJobs = new Map(); this.failed = new Map(); this.active = 0; this.waiting = [];
+    // Opening a library asks for dozens of thumbnails at once. Share in-flight downloads, cap how many
+    // run together (what the admin is looking at goes first, background warming waits), remember a
+    // failure briefly, and keep every downloaded thumbnail on disk so the next opening is instant.
+    this.thumbJobs = new Map(); this.failed = new Map(); this.active = 0; this.activeBackground = 0;
+    this.waiting = []; this.waitingBackground = []; this.warmed = new Map();
+    this.cacheDir = path.join(dir, 'cache'); this.cacheBytes = null;
   }
-  async slot(task) {
-    if (this.active >= THUMB_CONCURRENCY) await new Promise(resolve => this.waiting.push(resolve));
-    this.active++;
-    try { return await task(); } finally { this.active--; this.waiting.shift()?.(); }
+  // A ticket waits in the foreground or background queue; a foreground request that joins a queued
+  // background download promotes its ticket so the admin never waits behind the warm-up.
+  async slot(task, ticket) {
+    const free = () => this.active < THUMB_CONCURRENCY && (!ticket.background || this.activeBackground < BACKGROUND_CONCURRENCY);
+    while (!free()) await new Promise(resolve => { ticket.wake = resolve; (ticket.background ? this.waitingBackground : this.waiting).push(ticket); });
+    ticket.started = true; const background = ticket.background;
+    this.active++; if (background) this.activeBackground++;
+    try { return await task(); }
+    finally {
+      this.active--; if (background) this.activeBackground--;
+      (this.waiting.shift() || this.waitingBackground.shift())?.wake();
+    }
+  }
+  promote(ticket) {
+    if (!ticket.background || ticket.started) return;
+    ticket.background = false;
+    const i = this.waitingBackground.indexOf(ticket);
+    if (i >= 0) { this.waitingBackground.splice(i, 1); this.waiting.unshift(ticket); if (this.active < THUMB_CONCURRENCY) { this.waiting.splice(this.waiting.indexOf(ticket), 1); ticket.wake(); } }
+  }
+  cacheFile(url) { return path.join(this.cacheDir, crypto.createHash('sha256').update(url).digest('hex').slice(0, 32)); }
+  readCache(url) { try { return fs.readFileSync(this.cacheFile(url)); } catch { return null; } }
+  writeCache(url, body) {
+    try {
+      fs.mkdirSync(this.cacheDir, { recursive:true, mode:0o700 });
+      if (this.cacheBytes === null) this.cacheBytes = fs.readdirSync(this.cacheDir).reduce((sum, name) => { try { return sum + fs.statSync(path.join(this.cacheDir, name)).size; } catch { return sum; } }, 0);
+      const file = this.cacheFile(url), tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, body, { mode:0o600 }); fs.renameSync(tmp, file); this.cacheBytes += body.length;
+      if (this.cacheBytes > DISK_CACHE_BYTES) this.trimCache();
+    } catch {}
+  }
+  // Oldest thumbnails go first once the cache passes its cap.
+  trimCache() {
+    const files = fs.readdirSync(this.cacheDir).map(name => { const file = path.join(this.cacheDir, name); try { const st = fs.statSync(file); return { file, size:st.size, at:st.mtimeMs }; } catch { return null; } }).filter(Boolean).sort((a, b) => a.at - b.at);
+    let total = files.reduce((sum, f) => sum + f.size, 0);
+    for (const f of files) { if (total <= DISK_CACHE_BYTES * 0.8) break; try { fs.unlinkSync(f.file); total -= f.size; } catch {} }
+    this.cacheBytes = total;
+  }
+  remember(url, entry) {
+    this.thumbs.set(url, entry); this.thumbBytes += entry.body.length;
+    for (const [key, old] of this.thumbs) { if (this.thumbBytes <= THUMB_CACHE_BYTES) break; this.thumbs.delete(key); this.thumbBytes -= old.body.length; }
+  }
+  // After a library opens, fetch the rest of its thumbnails quietly so scrolling and searching find
+  // them already on disk. Runs at most once per library per half hour.
+  warm(lib) {
+    if (!this.warmEnabled) return;
+    const last = this.warmed.get(lib.url); if (last && this.now() - last < LIBRARY_TTL_MS) return;
+    this.warmed.set(lib.url, this.now());
+    this.library(lib).then(value => { value.icons.forEach((item, i) => { if (!fs.existsSync(this.cacheFile(item.url))) this.image(lib, i, { background:true }).catch(() => {}); }); }).catch(() => {});
   }
   // Default libraries plus the admin's own, each addressed by a short id the browser can use.
   list(custom = []) {
@@ -128,29 +176,31 @@ export class NodeIcons {
     this.pending.set(lib.url, job);
     return job;
   }
-  async image(lib, index) {
+  async image(lib, index, { background = false } = {}) {
     const value = await this.library(lib), item = value.icons[Number(index)];
     if (!Number.isInteger(Number(index)) || !item) throw Object.assign(new Error('图标不存在'), { status:404 });
     const cached = this.thumbs.get(item.url);
     if (cached) { this.thumbs.delete(item.url); this.thumbs.set(item.url, cached); return cached; }
+    const disk = this.readCache(item.url), diskKind = imageKind(disk);
+    if (diskKind) { const entry = { body:disk, type:TYPES[diskKind], kind:diskKind, name:item.name }; this.remember(item.url, entry); return entry; }
     const miss = this.failed.get(item.url);
     if (miss && this.now() - miss.at < THUMB_RETRY_MS) throw new Error(miss.message);
-    if (this.thumbJobs.has(item.url)) return this.thumbJobs.get(item.url);
+    const running = this.thumbJobs.get(item.url);
+    if (running) { if (!background) this.promote(running.ticket); return running.job; }
+    const ticket = { background, started:false, wake:null };
     const job = this.slot(async () => {
       const body = await this.fetch(item.url, { maxBytes:MAX_NODE_ICON_BYTES, accept:'image/*' });
       const kind = imageKind(body);
       if (!kind) throw new Error('该图标不是 PNG、JPG、GIF 或 WebP 图片');
       const entry = { body, type:TYPES[kind], kind, name:item.name };
-      this.thumbs.set(item.url, entry); this.thumbBytes += body.length;
-      for (const [key, old] of this.thumbs) { if (this.thumbBytes <= THUMB_CACHE_BYTES) break; this.thumbs.delete(key); this.thumbBytes -= old.body.length; }
-      this.failed.delete(item.url);
+      this.remember(item.url, entry); this.writeCache(item.url, body); this.failed.delete(item.url);
       return entry;
-    }).catch(error => {
+    }, ticket).catch(error => {
       this.failed.set(item.url, { at:this.now(), message:error.message });
       if (this.failed.size > 2000) this.failed.delete(this.failed.keys().next().value);
       throw error;
     }).finally(() => this.thumbJobs.delete(item.url));
-    this.thumbJobs.set(item.url, job);
+    this.thumbJobs.set(item.url, { job, ticket });
     return job;
   }
   store(body) {
