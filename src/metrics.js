@@ -101,7 +101,10 @@ export class Metrics {
   // rate. The timer stops itself once every node has been idle for a tick.
   ensureSampler(){
     if(this.sampler)return;
-    this.sampler=setInterval(()=>this.sample(SAMPLE_MS),SAMPLE_MS);this.sampler.unref?.();
+    // Divide by the time that really passed: a tick delayed by a busy event loop used to credit
+    // several seconds of bytes to one second and report a peak far above the line's real speed.
+    this.lastSampleAt=Date.now();
+    this.sampler=setInterval(()=>{const now=Date.now(),elapsed=Math.max(SAMPLE_MS/2,now-(this.lastSampleAt||now-SAMPLE_MS));this.lastSampleAt=now;this.sample(elapsed)},SAMPLE_MS);this.sampler.unref?.();
   }
   sample(elapsedMs){
     const routes=this.store.data.metrics.routes,now=Date.now();let moving=false,total=0;

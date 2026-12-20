@@ -784,3 +784,8 @@ b.lat{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;wh
 .lat-bar{display:inline-block;width:64px;height:5px;border-radius:3px;background:var(--inset);overflow:hidden}
 .lat-bar>i{display:block;height:100%;border-radius:3px;background:currentColor}
 
+.agent-health{display:flex;flex-direction:column;gap:2px;margin:10px 0 4px;padding:9px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2);font-size:12.5px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.agent-health small{color:var(--text-3);font-size:12px}
+.agent-health span{display:flex;flex-wrap:wrap;gap:2px 0}
+.agent-health i{display:inline-block;width:1px;height:11px;margin:0 8px;align-self:center;background:var(--line-2)}
+.agent-health.warn{border-color:color-mix(in srgb,var(--amber) 35%,var(--line));background:var(--amber-soft);color:var(--amber)}

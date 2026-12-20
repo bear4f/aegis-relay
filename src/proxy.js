@@ -44,6 +44,15 @@ const httpAgent = new http.Agent(API_AGENT_OPTIONS);
 const httpsAgent = new https.Agent(API_AGENT_OPTIONS);
 const httpMediaAgent = new http.Agent(MEDIA_AGENT_OPTIONS);
 const httpsMediaAgent = new https.Agent(MEDIA_AGENT_OPTIONS);
+// Plain integer counters, read with every heartbeat so a slow start or a stall can be traced to its
+// cause (stale pooled sockets, resumes, breaker trips, stuck clients) instead of guessed at.
+export const relayCounters={probationHeaders:0,staleRetries:0,sameRetries:0,resumeAttempts:0,resumeExhausted:0,pipelineStalls:0,drainTimeouts:0,circuitOpens:0};
+const poolCount=table=>Object.values(table||{}).reduce((n,list)=>n+(list?.length||0),0);
+const poolStats=(...agents)=>({active:agents.reduce((n,a)=>n+poolCount(a.sockets),0),free:agents.reduce((n,a)=>n+poolCount(a.freeSockets),0),queued:agents.reduce((n,a)=>n+poolCount(a.requests),0)});
+export function dataPlaneStats(){
+  let warmActive=0;for(const state of warmState.values())warmActive+=state.active;
+  return {api:poolStats(httpAgent,httpsAgent),media:poolStats(httpMediaAgent,httpsMediaAgent),...relayCounters,runtimeKeys:runtime.size,warmOrigins:warmState.size,warmActive};
+}
 // Clean media sockets still resume the cached TLS session, avoiding a full handshake without
 // reintroducing unsafe HTTP connection reuse. API traffic and every completed HTTPS media request
 // feed this cache.
@@ -165,6 +174,16 @@ const MEDIA_RESUME_HEADER_TIMEOUT_MS=8_000;
 // a short leash and reconnect clean once. Fresh sockets keep the full patient windows below, so slow
 // transcode starts and paused streams are never clipped.
 const MEDIA_REUSED_PROBATION_MS=8_000;
+// API calls (PlaybackInfo is the first step of every start) ride the API pool and hit the same
+// half-dead reused sockets; without a leash they waited the full 60s header window, then 502.
+// Longer than the media leash, since a cold library query can legitimately take several seconds.
+const API_REUSED_PROBATION_MS=10_000;
+// A viewer that stops reading (paused, half-open connection) holds an upstream socket and a pool slot.
+// Bound that wait; the player simply reconnects when it resumes.
+const MEDIA_DRAIN_TIMEOUT_MS=300_000;
+// Responses that cannot be byte-resumed (chunked transcode, throttled nodes) had only the one-hour idle
+// timeout: an origin that went silent froze the player for that long.
+const MEDIA_PIPELINE_STALL_MS=90_000;
 // The first slice of a body is the ramp-up window where "only a few dozen KiB then it won't speed up"
 // shows itself; past it a reused socket has proven healthy and reverts to the normal stall timeout.
 const MEDIA_STARTUP_BYTES=512*1024;
@@ -271,8 +290,11 @@ function compatibleResume(status,headers,plan,next) {
 // reused-socket startup window and widen it once the stream has proven healthy.
 function waitForDrain(res,source,stall) {
   return new Promise((resolve,reject)=>{
+    if(res.destroyed||res.writableEnded)return reject(Object.assign(new Error('client closed'),{code:'ECLIENTGONE'}));
     const restore=(typeof stall==='function'?stall():stall)??MEDIA_STALL_TIMEOUT_MS;
-    const cleanup=()=>{res.off('drain',drain);res.off('close',closed);res.off('error',failed)};
+    const deadline=setTimeout(()=>{relayCounters.drainTimeouts++;cleanup();reject(Object.assign(new Error('downstream drain timeout'),{code:'ECLIENTGONE'}))},MEDIA_DRAIN_TIMEOUT_MS);
+    deadline.unref?.();
+    const cleanup=()=>{clearTimeout(deadline);res.off('drain',drain);res.off('close',closed);res.off('error',failed)};
     const drain=()=>{cleanup();source?.socket?.setTimeout?.(restore);resolve()};
     const closed=()=>{cleanup();reject(Object.assign(new Error('client closed'),{code:'ECLIENTGONE'}))};
     const failed=error=>{cleanup();reject(error)};
@@ -331,7 +353,7 @@ function markFailure(route, target, reason) {
   // Only trip after several consecutive genuine upstream failures. A short fuse used to open the
   // circuit on transient blips and then serve 502s to healthy nodes, which read as instability.
   const s=stateFor(route,target); s.failures++; s.lastError=String(reason || 'request failed').slice(0,120);
-  if (s.failures >= 4) s.openUntil=Date.now() + Math.min(120_000, 10_000 * 2 ** Math.min(s.failures - 4, 4));
+  if (s.failures >= 4) { if (s.openUntil<=Date.now()) relayCounters.circuitOpens++; s.openUntil=Date.now() + Math.min(120_000, 10_000 * 2 ** Math.min(s.failures - 4, 4)); }
 }
 // Writing to a response the client already dropped throws and would take the process down.
 function failResponse(res, status, body) {
@@ -580,11 +602,13 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
     // normal compression, so playback speed on a rewrite-enabled node matches one without it.
     const rewriter=buildStreamRewriter(route,publicContext,found.prefix);
     const relaySearch=incoming.search;
-    const canRetry=safeMethod(req.method); let finished=false, clientGone=false, activeUp=null;
+    const canRetry=safeMethod(req.method); let finished=false, clientGone=false, activeUp=null, retryTimer=null;
     // Emby clients abort constantly (seeking, stopping, backgrounding). Nginx tears the upstream
     // down with the client; without this the upstream kept streaming into a dead socket and leaked
     // sockets and memory until the process fell over.
-    const releaseClient=()=>{ if(clientGone||res.writableFinished)return; clientGone=true; if(activeUp&&!activeUp.destroyed)activeUp.destroy(); };
+    // A viewer leaving during a retry backoff or before upstream headers used to skip the metric close,
+    // leaving the node's live-connection count stuck one higher for the life of the process.
+    const releaseClient=()=>{ if(clientGone||res.writableFinished)return; clientGone=true; clearTimeout(retryTimer); if(activeUp&&!activeUp.destroyed)activeUp.destroy(); if(!finished){finished=true;metricDone?.(499,0,false);} };
     res.on('close',releaseClient);
     res.on('error',()=>{});
     req.on('error',()=>{});
@@ -598,7 +622,10 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       if (finished || clientGone) return;
       // A followed CDN hop is not one of the node's upstreams: its errors must not trip the node's
       // circuit breaker or trigger failover to another line.
-      const okMark=follow?()=>{}:markSuccess,failMark=follow?()=>{}:markFailure;
+      // Sealed continuation / stream-host URLs carry per-video paths and signatures. Keyed into the
+      // breaker table they grew it without bound (one entry per URL, forever), so only the node's
+      // configured upstreams are tracked there.
+      const dynamic=!!(follow||continuation||vod),okMark=dynamic?()=>{}:markSuccess,failMark=dynamic?()=>{}:markFailure;
       const directTarget=(follow&&follow.target)||(continuation&&index===0&&continuation.target)||(vod&&index===0&&vod.target)||null;
       const target=directTarget||joinTarget(targetValue,found.rest,relaySearch), base=new URL(targetValue), requestHeaders={...originalHeaders};
       requestHeaders.host=target.host;
@@ -624,16 +651,19 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       // upstream after a short backoff. When another upstream exists, failover still takes precedence.
       const retrySame=()=>{
         if(!canRetry||sameRetry>=SAME_UPSTREAM_RETRIES||(!follow&&index+1<configured.length)||clientGone||res.headersSent)return false;
-        const timer=setTimeout(()=>attempt(targetValue,index,false,sameRetry+1,follow),SAME_UPSTREAM_BACKOFF_MS[sameRetry]);
-        timer.unref?.();return true;
+        relayCounters.sameRetries++;
+        retryTimer=setTimeout(()=>{retryTimer=null;attempt(targetValue,index,false,sameRetry+1,follow)},SAME_UPSTREAM_BACKOFF_MS[sameRetry]);
+        retryTimer.unref?.();return true;
       };
       // Short guard for the TCP connect only; once connected, allow a long idle window so slow
       // transcode starts and paused streams are not killed (Nginx uses proxy_read_timeout 3600s).
       const up=(target.protocol==='https:'?https:http).request(options,upRes=>{
         clearTimeout(connectTimer);
         const status=upRes.statusCode||502;
-        if (!follow && canRetry && RETRY_STATUS.has(status) && index+1<configured.length) { failMark(route,targetValue,`HTTP ${status}`); upRes.resume(); return attempt(configured[index+1],index+1); }
-        if (RETRY_STATUS.has(status) && retrySame()) { upRes.resume(); return; }
+        // An abandoned error body is destroyed, not drained: an origin that never finishes a 503 body
+        // would otherwise keep that socket (and a pool slot) open behind the retry.
+        if (!follow && canRetry && RETRY_STATUS.has(status) && index+1<configured.length) { failMark(route,targetValue,`HTTP ${status}`); upRes.destroy(); return attempt(configured[index+1],index+1); }
+        if (RETRY_STATUS.has(status) && retrySame()) { upRes.destroy(); return; }
         // This stream just took the pool's idle socket; open the next spare now so the seek that
         // follows (players abort the old request, destroying its socket) does not start cold.
         if (playback && usesPool && status<300 && !directTarget) {
@@ -692,6 +722,21 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
             pipeline(...stages,res,done);
             tail.on('data',chunk=>{streamed+=chunk.length;metricDone?.addBytes?.(chunk.length)});
           }
+          if(playback)watchPipeline(stages[0]);
+        };
+        // Idle guard for media that cannot be resumed. Time spent waiting on a full client buffer is not
+        // an origin stall (a paused player), but is itself bounded by the drain limit.
+        const watchPipeline=source=>{
+          let last=Date.now(),blockedSince=0;
+          source.on('data',()=>{last=Date.now()});
+          const guard=setInterval(()=>{
+            const now=Date.now();
+            if(res.destroyed||res.writableEnded){clearInterval(guard);return;}
+            if(res.writableNeedDrain){blockedSince||=now;last=now;if(now-blockedSince>MEDIA_DRAIN_TIMEOUT_MS){relayCounters.drainTimeouts++;clearInterval(guard);up.destroy(timeoutError('downstream drain timeout'));}return;}
+            blockedSince=0;
+            if(now-last>MEDIA_PIPELINE_STALL_MS){relayCounters.pipelineStalls++;clearInterval(guard);up.destroy(timeoutError('media stalled'));}
+          },5_000);
+          guard.unref?.();res.once('close',()=>clearInterval(guard));
         };
         const openResume=(plan,next)=>new Promise((resolve,reject)=>{
           const resumeHeaders={...requestHeaders,range:`bytes=${next}-${plan.end}`,connection:'close'};
@@ -740,7 +785,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
                 catch(error){lastError=error;}
                 current=null;isSource=false;
               }
-              if(streamed>=plan.length)break;
+              if(clientGone||res.destroyed||streamed>=plan.length)break;
               // Refund the no-progress budget only after real progress (>=512 KiB), so an origin
               // dribbling a few bytes per socket cannot keep buying it back; a long movie with scattered
               // real stalls still never runs out and drops the stream.
@@ -751,12 +796,13 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
               // destroys the response so the player sees a real disconnect and reconnects, never a fake
               // completed end.
               if(retries>=MEDIA_RESUME_ATTEMPTS||totalResumes>=MEDIA_RESUME_TOTAL_CAP||resumeTimes.length>=MEDIA_RESUME_PER_MINUTE)break;
-              const next=plan.start+streamed;retries++;totalResumes++;resumeTimes.push(nowMs);
+              const next=plan.start+streamed;retries++;totalResumes++;resumeTimes.push(nowMs);relayCounters.resumeAttempts++;
               try{current=await openResume(plan,next);okMark(route,targetValue);}
               catch(error){lastError=error;}
             }
             if(clientGone||res.destroyed){finishMetric();return;}
             if(streamed===plan.length){res.end();finishMetric();return;}
+            relayCounters.resumeExhausted++;
             const error=lastError||Object.assign(new Error('upstream media ended before content-length'),{code:'ECONNRESET'});
             failMark(route,targetValue,safeUpstreamError(error));finishMetric(true);
             if(!res.destroyed)res.destroy(error);
@@ -795,11 +841,15 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
       // known. A reused pooled media socket (client sent a Range) is on probation: no headers within
       // the short leash means a poisoned pooled connection, re-fetched clean once. A fresh socket keeps
       // the full patient window so a slow transcode start is never clipped.
-      const clientRange=!!req.headers.range;
       let headerTimer=null;
       const armHeaderTimer=()=>{
-        const reusedProbation=playback&&clientRange&&up.reusedSocket===true;
-        const ms=reusedProbation?MEDIA_REUSED_PROBATION_MS:(playback?PLAYBACK_HEADER_TIMEOUT_MS:(configured.length>1?FAILOVER_HEADER_TIMEOUT_MS:RESPONSE_HEADER_TIMEOUT_MS));
+        // Every reused pooled socket on a safe request is on probation — including a first plain GET
+        // with no Range (many players start that way) and API calls such as PlaybackInfo. Silence past
+        // the leash means a dead pooled connection; the request is re-sent once on a clean socket,
+        // which keeps the full patient window, so a slow transcode start is never clipped.
+        const reusedProbation=canRetry&&up.reusedSocket===true;
+        const full=playback?PLAYBACK_HEADER_TIMEOUT_MS:(configured.length>1?FAILOVER_HEADER_TIMEOUT_MS:RESPONSE_HEADER_TIMEOUT_MS);
+        const ms=reusedProbation?Math.min(full,playback?MEDIA_REUSED_PROBATION_MS:API_REUSED_PROBATION_MS):full;
         headerTimer=setTimeout(()=>up.destroy(timeoutError('response headers timeout',reusedProbation?{reusedProbation:true}:null)),ms);
         headerTimer.unref?.();
       };
@@ -829,7 +879,11 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         // the exact same thing. `usesPool` alone is not proof of reuse — a pool's first socket is new.
         const resettable=err.code==='ECONNRESET'||err.code==='EPIPE';
         const staleSocket=(( up.reusedSocket===true&&resettable )||err.reusedProbation===true)&&!freshSocket&&!finished&&canRetry&&!res.headersSent;
-        if (staleSocket) return attempt(targetValue,index,true,sameRetry,follow);
+        if (staleSocket) { relayCounters.staleRetries++; if(err.reusedProbation===true)relayCounters.probationHeaders++; return attempt(targetValue,index,true,sameRetry,follow); }
+        // Once headers were handed to the client, the delivery path owns the outcome: a stalled leg that
+        // resumes seamlessly is not an upstream failure, and counting it tripped the breaker and moved
+        // new requests to a backup line (a different Emby session) for up to two minutes.
+        if (finished) return;
         const reason=safeUpstreamError(err);
         if (!finished && SAME_UPSTREAM_RETRY_ERRORS.has(err.code) && retrySame()) return;
         // The followed link failed before any byte: bounce the player to the sealed relay URL exactly

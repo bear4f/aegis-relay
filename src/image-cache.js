@@ -99,6 +99,7 @@ export class ImageCache {
   #drop(key, entry) { this.entries.delete(key); this.bytes -= entry.body.length; }
   clear() { this.entries.clear(); this.bytes = 0; }
   dropPrefix(prefix) { for (const [key, entry] of this.entries) if (key.startsWith(prefix)) this.#drop(key, entry); }
+  pruneExpired() { const now = this.now(); for (const [key, entry] of this.entries) if (entry.expires <= now) this.#drop(key, entry); }
   stats() { return { entries: this.entries.size, bytes: this.bytes, hits: this.hits, misses: this.misses }; }
 }
 
@@ -129,3 +130,7 @@ export function collectImage(stream, onDone) {
 }
 
 export const sharedImageCache = new ImageCache();
+// Expired artwork was only dropped when looked up again or pushed out by size, so a 6-hour-old poster
+// wall kept its memory. Sweep it every few minutes.
+const imageSweep = setInterval(() => sharedImageCache.pruneExpired(), 5 * 60_000);
+imageSweep.unref?.();

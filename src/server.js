@@ -9,6 +9,7 @@ import { Store } from './store.js';
 import { dropRouteRuntime, getRuntimeStatus, handleUpgrade, makeProxyHandler, RELAY_SERVER_OPTIONS, validateUpstreamList } from './proxy.js';
 import { Metrics } from './metrics.js';
 import { createRateHistory, liveRate } from './rate-history.js';
+import { runtimeStats } from './runtime-stats.js';
 import { diagnoseRoute } from './diagnostics.js';
 import { Notifier } from './notifier.js';
 import { clientCredentials, savedCredentials } from './credentials.js';
@@ -122,15 +123,18 @@ function ongoingDomainChange(change,liveEndpoint){
   if(change.state==='active'&&(!change.currentDomain||change.currentDomain===liveEndpoint))return null;
   return change;
 }
-function agentView(agent){const view=publicAgent(agent,store.data,agent.id===LOCAL_AGENT_ID?localAgent.status():null);return agent.id===LOCAL_AGENT_ID?{...view,domain:configuredLocalDomain||view.domain||'',domainChange:ongoingDomainChange(localDomainStatus(),configuredLocalDomain||view.domain||''),automaticDomainSwitch:true}:{...view,domainChange:ongoingDomainChange(agent.domainStatus||null,agent.domain||''),automaticDomainSwitch:true}}
+function agentView(agent){const view=publicAgent(agent,store.data,agent.id===LOCAL_AGENT_ID?localAgent.status():null);return agent.id===LOCAL_AGENT_ID?{...view,telemetry:view.telemetry?{...view.telemetry,relay:localRelay()}:{relay:localRelay()},domain:configuredLocalDomain||view.domain||'',domainChange:ongoingDomainChange(localDomainStatus(),configuredLocalDomain||view.domain||''),automaticDomainSwitch:true}:{...view,domainChange:ongoingDomainChange(agent.domainStatus||null,agent.domain||''),automaticDomainSwitch:true}}
 function clientBaseUrl(){return cfg.localProxyBaseUrl||cfg.publicBaseUrl}
 // A node deployed to a remote agent is distributed on that agent's own domain/IP, not the panel's, so
 // its shown client address must reflect that entry (falling back to the panel when served locally).
 function routeBaseUrl(route){return routeEntryBaseUrl(store.data,route.id,clientBaseUrl())}
 function credentialsFor(route,accessKey){return{...clientCredentials(route,accessKey),publicBaseUrl:routeBaseUrl(route)}}
 function checkedAlias(value){const alias=cleanAlias(value);if(['r','api','gateway','app','index','index.html','favicon.ico'].includes(alias))throw new Error('alias is reserved');return alias;}
+// The panel host's own relay health, refreshed at most every 10s (each read resets the loop histogram).
+let relayCache={at:0,value:null};
+function localRelay(){if(Date.now()-relayCache.at>=10_000)relayCache={at:Date.now(),value:runtimeStats()};return relayCache.value;}
 function machineTelemetryList(){
-  const localSnapshot=metrics.snapshot(localAgent.routeSource.getRoutes()),localTelemetry=telemetryFromMetrics(localSnapshot),localRecord=store.data.agents.find(agent=>agent.id===LOCAL_AGENT_ID)||{id:LOCAL_AGENT_ID,name:'主代理机器'},localView=agentView(localRecord);
+  const localSnapshot=metrics.snapshot(localAgent.routeSource.getRoutes()),localTelemetry=telemetryFromMetrics(localSnapshot,localRelay()),localRecord=store.data.agents.find(agent=>agent.id===LOCAL_AGENT_ID)||{id:LOCAL_AGENT_ID,name:'主代理机器'},localView=agentView(localRecord);
   const machines=[{...localView,name:localRecord.name||'主代理机器',domain:localView.domain||configuredLocalDomain,telemetry:localTelemetry,lastTelemetryAt:new Date().toISOString()}];
   for(const agent of store.data.agents.filter(item=>item.id!==LOCAL_AGENT_ID)){const view=publicAgent(agent,store.data);machines.push({...view,telemetry:sanitizeTelemetry(agent.telemetry),lastTelemetryAt:agent.lastTelemetryAt||null})}
   return {localSnapshot,machines};
