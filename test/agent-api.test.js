@@ -141,3 +141,24 @@ test('the one-second live rate is signed, sanitized and reported to the panel at
   const forged=response();await api.handle(request('/api/agent/v1/live',body,{'content-type':'application/json','x-aegis-agent-id':agentId}),forged);assert.equal(forged.status,401);
   assert.equal(cleanLive([]),null);assert.equal(cleanLive(null),null);
 });
+
+test('a panel-requested update is offered on check-in until the host reports it finished',async()=>{
+  const data={routes:[],agents:[],deployments:[],enrollmentTokens:[],controlPlane:{}},store={data,save(){},audit(){}};
+  const api=new AgentApi({store,version:'1.1.0'}),issued=issueEnrollment(data,{name:'SJC'}),sign=crypto.generateKeyPairSync('ed25519'),box=crypto.generateKeyPairSync('x25519');
+  const enrolled=response();await api.handle(request('/api/agent/v1/enroll',JSON.stringify({protocolVersion:1,requestNonce:'enrollment-request-nonce',token:issued.token,agent:{signPublicKey:publicDer(sign.publicKey),boxPublicKey:publicDer(box.publicKey),agentVersion:'1.0.0',capabilities:[]},machine:{hostname:'sjc'}}),{'content-type':'application/json'}),enrolled);
+  const agentId=JSON.parse(enrolled.raw).agentId;let n=0;
+  const checkIn=async extra=>{const body=JSON.stringify({agentVersion:'1.0.0',currentRevision:0,applyState:'active',proxyHealthy:true,capabilities:['registry-v1','host-update-v1'],...extra}),res=response();
+    await api.handle(request('/api/agent/v1/check-in',body,{'content-type':'application/json',...signedHeaders({method:'POST',path:'/api/agent/v1/check-in',agentId,privateKey:sign.privateKey,body:Buffer.from(body),nonce:`update-nonce-${String(n++).padStart(12,'0')}`})}),res);assert.equal(res.status,200);return JSON.parse(res.raw)};
+  assert.equal((await checkIn()).updateRequestId,'');
+  assert.deepEqual(data.agents[0].capabilities,['registry-v1','host-update-v1']);
+  data.agents[0].updateRequest={id:'req_0123456789abcdef',at:new Date().toISOString()};
+  assert.equal((await checkIn()).updateRequestId,'req_0123456789abcdef');
+  assert.equal((await checkIn({updateStatus:{requestId:'req_0123456789abcdef',state:'applying',message:'正在下载'}})).updateRequestId,'req_0123456789abcdef');
+  assert.equal(data.agents[0].updateStatus.state,'applying');
+  assert.equal((await checkIn({updateStatus:{requestId:'req_0123456789abcdef',state:'active',message:'done'}})).updateRequestId,'');
+  assert.equal(data.agents[0].updateRequest,undefined);
+  const main=fs.readFileSync(new URL('../src/agent-main.js',import.meta.url),'utf8'),host=fs.readFileSync(new URL('../scripts/agent-host-update.sh',import.meta.url),'utf8'),upgrade=fs.readFileSync(new URL('../scripts/agent-upgrade.sh',import.meta.url),'utf8');
+  assert.match(main,/fs\.existsSync\(UPDATE_READY_FILE\)\?\['host-update-v1'\]/);
+  assert.match(host,/rm -f "\$REQUEST"\nprintf/);assert.match(host,/\/usr\/local\/bin\/aegis-relay-agent update/);
+  assert.match(upgrade,/aegis-relay-agent-update\.path/);assert.match(upgrade,/host-update-ready/);
+});

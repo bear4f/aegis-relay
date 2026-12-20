@@ -198,6 +198,9 @@ label>small,.form-grid small{font-weight:400;color:var(--text-3);line-height:1.5
 .hero{min-width:0;padding-right:40px;container-type:inline-size}
 .hero-head{display:flex;align-items:baseline;gap:10px}
 .hero-head small{font-size:13.5px;color:var(--text-3)}
+.seg-toggle{margin-left:auto;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:none;color:var(--text-3);font:12.5px var(--font);cursor:pointer}
+.seg-toggle:hover{color:var(--text);border-color:var(--line-2)}
+.seg-toggle.on{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
 .reading{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 28px;margin-top:6px}
 .reading strong{font-size:56px;font-weight:600;line-height:1.08;letter-spacing:-.04em;white-space:nowrap}
 .reading strong .unit{font-size:18px;color:var(--text-2);margin-left:10px}
@@ -220,7 +223,15 @@ label>small,.form-grid small{font-weight:400;color:var(--text-3);line-height:1.5
 .cursor-dot{position:absolute;pointer-events:none;transform:translate(-50%,-50%);border:2px solid var(--bg);width:10px;height:10px;background:var(--plot);border-radius:50%}
 .chart-note{position:absolute;right:0;top:0;font-size:12px;color:var(--text-3);pointer-events:none}
 @container(max-width:520px){.reading strong{font-size:44px}.reading strong .unit{font-size:15px}}
-.stats{display:grid;grid-template-columns:1fr 1fr;align-content:center;gap:36px 24px;padding-left:40px;border-left:1px solid var(--line)}
+/* Laptop-height screens: keep the rate, its chart and the KPIs above the fold together. */
+@media(min-width:961px) and (max-height:860px){
+  #dashboard-page .summary{padding:20px 0}
+  .reading strong{font-size:44px}
+  .chart-frame{margin-top:10px}
+  .chart-y,.chart{height:120px}
+  .stats{gap:24px 24px;padding-top:22px}
+}
+.stats{display:grid;grid-template-columns:1fr 1fr;align-content:start;gap:36px 24px;padding:34px 0 0 40px;border-left:1px solid var(--line)}
 .kpi{min-width:0}
 .kpi>small{display:inline-flex;align-items:center;gap:5px;font-size:13px;color:var(--text-3)}
 .kpi>small svg{width:13px;height:13px;color:var(--subtle)}
@@ -303,6 +314,8 @@ label>small,.form-grid small{font-weight:400;color:var(--text-3);line-height:1.5
 .wires{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 .wires>g{color:var(--lc,var(--plot));transition:opacity .14s}
 .wires>g.faded{opacity:.15}
+.wires.dense>g.idle:not(.lit){opacity:.16}
+.wires.dense>g.idle:not(.lit) circle{display:none}
 .wires path{stroke:currentColor;fill:none;stroke-linecap:round;transition:stroke-width .2s}
 .wires circle{fill:var(--bg);stroke:currentColor;stroke-width:2}
 .wires .bad{color:var(--wire)}.wires .off{color:var(--line-2)}
@@ -485,6 +498,7 @@ tr:hover .star,.star.on{opacity:1}
 .node-actions .save-agent{flex:1}
 .node-test{display:none;align-items:center;flex-wrap:wrap;gap:4px;margin:0 0 14px;padding:9px 12px;border-radius:var(--r-sm);background:var(--surface-2);font-size:13px;color:var(--text-2)}
 .node-test.show{display:flex}
+.update-row .btn{margin-left:auto;padding:4px 14px;font-size:12.5px}
 .node-test .good{color:var(--green)}.node-test .warn{color:var(--amber)}.node-test .bad{color:var(--red)}
 .node-test code{background:var(--inset);padding:1px 6px;border-radius:4px}
 .agent-card.dragging{opacity:.45}
@@ -630,6 +644,9 @@ b.lat{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;wh
 .icon-grid button.failed img{outline:1px dashed var(--amber);outline-offset:-1px}
 .icon-more{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 .icon-more summary{cursor:pointer;font-size:13px;color:var(--text-3)}
+.icon-more-grid{display:grid;gap:10px;margin-top:10px}
+.icon-more-grid label{display:grid;gap:5px;font-size:12.5px;color:var(--text-3)}
+.icon-more-grid .channel-add{margin:0}
 
 /* ---------- modals & toast ---------- */
 .modal{position:fixed;inset:0;z-index:60;display:grid;place-items:center;padding:16px;background:var(--overlay)}
