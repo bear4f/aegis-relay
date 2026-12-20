@@ -35,12 +35,34 @@ function percentile(values, p) {
   return Math.round(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]);
 }
 function pushRing(list, value, cap) { list.push(value); if (list.length > cap) list.shift(); }
-function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], first: [], warm: [], currentMbps: 0, peakMbps: 0, peakAt: 0, pending: 0, unsettled: null, settled: [] }; }
-// Rate samples are settled one tick late so a request the player abandons within its first seconds
-// (players probe the file head and tail and seek before playing) can take its bytes back out first:
-// those bytes only filled socket buffers between the relay and the viewer and were never watched,
-// yet counted as sent they showed several times the viewer's real line speed.
-const ABORT_RETRACT_MS = 3000, CURRENT_WINDOW = 1, PEAK_WINDOW = 3, SETTLED_KEEP = 6;
+function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], first: [], warm: [], currentMbps: 0, peakMbps: 0, peakAt: 0, pending: 0, samples: [] }; }
+// The live rate counts bytes the viewer actually receives, not bytes the relay hands to its socket.
+// When a response starts, the relay fills every buffer between it and the viewer (its own socket,
+// Nginx, the kernel) within milliseconds; that fill is the pipe's stock. It reaches the viewer only
+// if the response completes. Players constantly abandon responses (they probe the head and tail,
+// seek, and many read in chunks), and an abandoned stock was never watched, yet counted as sent it
+// showed several times the viewer's real speed.
+//
+// So until a response is measured, one pipe-full of what it wrote is held back and the rest is
+// credited each second. Once it has run DECIDE_MS, the write rate over its latest stretch is the
+// viewer's own pace and stock = written - pace x age; the credit is trued up to written - stock and
+// later bytes count as written. The stock is credited if the response completes and dropped if it is
+// abandoned. Measured stocks teach the machine's pipe size, used for responses not yet measured.
+// Traffic totals always count every byte.
+const CURRENT_WINDOW = 3, PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024;
+// Book `bytes` (negative takes back) over the last `seconds` of a perf. A response's provisional
+// credit lands in the seconds it was running, so its true-up re-levels those seconds: their total
+// plus the correction is shared evenly between them and the second now accumulating. That keeps a
+// late correction from showing as a one-second spike or a drop to zero.
+function spread(perf,bytes,seconds){
+  const past=Math.min(Math.max(0,Math.round(seconds)-1),perf.samples.length);
+  if(!past){perf.pending=Math.max(0,perf.pending+bytes);return;}
+  const from=perf.samples.length-past;
+  let total=perf.pending+bytes;for(let i=from;i<perf.samples.length;i++)total+=perf.samples[i]*1e6/8;
+  const each=Math.max(0,total)/(past+1);
+  for(let i=from;i<perf.samples.length;i++)perf.samples[i]=mbps(each,1000);
+  perf.pending=each;
+}
 function perfView(perf) {
   const avg = perf.streams.length ? Math.round(perf.streams.reduce((sum, value) => sum + value, 0) / perf.streams.length * 10) / 10 : 0;
   return { ttfbP50: percentile(perf.ttfb, 0.5), ttfbP90: percentile(perf.ttfb, 0.9), ttfbSamples: perf.ttfb.length, currentMbps: perf.currentMbps, peakMbps: perf.peakMbps, peakAt: perf.peakAt, avgMbps: avg, avgSamples: perf.streams.length,
@@ -61,9 +83,10 @@ export class ThrottleTransform extends Transform {
 }
 
 export class Metrics {
-  constructor(store) {
+  constructor(store,{clock=()=>performance.now()}={}) {
+    this.clock=clock;
     this.store=store; this.active=new Map(); this.listeners=new Set(); this.currentDay='';
-    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null;
+    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.tickNo=0;
     store.data.metrics ||= { startedAt:new Date().toISOString(), routes:{}, daily:{} };
     this.refreshDay();
   }
@@ -104,61 +127,84 @@ export class Metrics {
   }
   pruneViewers(s) { if (!s.viewers) return; const cutoff = Date.now() - VIEWER_TTL_MS; for (const k of Object.keys(s.viewers)) if ((s.viewers[k].lastSeen || 0) < cutoff) delete s.viewers[k]; }
   perfFor(id){let perf=this.perf.get(id);if(!perf){perf=newPerf();this.perf.set(id,perf);}return perf;}
-  // One tick per second while traffic flows. Each tick closes the bytes counted since the previous
-  // one into an unsettled sample and settles the sample before it; the shown rate averages the last
-  // CURRENT_WINDOW settled seconds and the peak is the best PEAK_WINDOW-second average, so a burst
-  // that only filled buffers cannot pose as line speed. The timer stops once everything is idle.
+  // One tick per second while traffic flows: the bytes credited since the last tick are the live
+  // rate, and the peak is the best PEAK_WINDOW-second average. The timer stops once everything is idle.
   ensureSampler(){
     if(this.sampler)return;
     // Bytes counted while no sampler ran (API traffic between plays) belong to no second; drop them.
-    for(const perf of [this.totalPerf,...this.perf.values()]){perf.pending=0;perf.unsettled=null;perf.settled=[];}
+    for(const perf of [this.totalPerf,...this.perf.values()]){perf.pending=0;perf.samples=[];}
     // Divide by the time that really passed: a tick delayed by a busy event loop used to credit
     // several seconds of bytes to one second and report a peak far above the line's real speed.
     this.lastSampleAt=Date.now();
     this.sampler=setInterval(()=>{const now=Date.now(),elapsed=Math.max(SAMPLE_MS/2,now-(this.lastSampleAt||now-SAMPLE_MS));this.lastSampleAt=now;this.sample(elapsed)},SAMPLE_MS);this.sampler.unref?.();
   }
   sample(elapsedMs){
-    const routes=this.store.data.metrics.routes,now=Date.now();let moving=false;this.tickNo=(this.tickNo||0)+1;
+    const routes=this.store.data.metrics.routes,now=Date.now();let moving=false;
+    // Responses that wrote without pushback for a whole tick are keeping up: credit what they wrote.
+    const t=this.clock(),pipe=this.pipeBytes??DEFAULT_PIPE_BYTES;
+    for(const st of this.holding){
+      const age=t-st.born;
+      if(age>=DECIDE_MS&&st.mark){
+        const pace=(st.written-st.mark.bytes)/Math.max(1,t-st.mark.at),stock=Math.min(st.written,Math.max(0,st.written-pace*age));
+        this.pipeBytes=this.pipeBytes===undefined?stock:this.pipeBytes*0.8+stock*0.2;st.stock=stock;st.decided=true;st.settle(st.written-stock,age/1000);this.holding.delete(st);
+      }else{
+        if(age>=MARK_AFTER_MS)st.mark={at:t,bytes:st.written};
+        // Until measured, assume one learned pipe-full is stock and credit the rest as it arrives.
+        st.settle(Math.max(st.credited,st.written-pipe));
+      }
+    }
+    this.tickNo=(this.tickNo||0)+1;
     const tick=perf=>{
-      if(perf.unsettled){perf.settled.push(mbps(Math.max(0,perf.unsettled.bytes),perf.unsettled.ms));if(perf.settled.length>SETTLED_KEEP)perf.settled.shift();}
-      const busy=perf.pending>0||(perf.unsettled?.bytes||0)>0;
-      perf.unsettled={bytes:perf.pending,ms:elapsedMs};perf.pending=0;
-      const mean=n=>{const list=perf.settled.slice(-n);return list.length?Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10:0;};
-      perf.currentMbps=mean(CURRENT_WINDOW);
-      if(perf.settled.length>=Math.min(PEAK_WINDOW,2)){const peak=mean(PEAK_WINDOW);if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now;}}
+      const busy=perf.pending>0;perf.samples.push(mbps(perf.pending,elapsedMs));perf.pending=0;
+      if(perf.samples.length>SAMPLES_KEEP)perf.samples.shift();
+      // Players fetch in bursts (fill the buffer, pause, fill again), so a single second swings between
+      // full line speed and zero; like the players themselves, show the average of the last few seconds.
+      {const list=perf.samples.slice(-CURRENT_WINDOW);perf.currentMbps=Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;}
+      const peakAt=end=>{const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end);return Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;};
+      // The peak looks PEAK_LAG seconds back: by then the responses of those seconds have been
+      // measured and their provisional credit trued up, so a guess can never become the record.
+      const end=perf.samples.length-PEAK_LAG;if(end>=2){const peak=peakAt(end);if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now-PEAK_LAG*SAMPLE_MS;}}
       return busy;
     };
     for(const [id,perf] of this.perf){if(!routes[id]){this.perf.delete(id);continue;}if(tick(perf)||this.active.get(id))moving=true;}
     if(tick(this.totalPerf))moving=true;
-    if(!moving){clearInterval(this.sampler);this.sampler=null;for(const perf of [this.totalPerf,...this.perf.values()]){perf.currentMbps=0;perf.pending=0;perf.unsettled=null;perf.settled=[];}}
+    if(this.holding.size)moving=true;
+    if(!moving){clearInterval(this.sampler);this.sampler=null;for(const perf of [this.totalPerf,...this.perf.values()]){
+      for(let end=Math.max(2,perf.samples.length-PEAK_LAG+1);end<=perf.samples.length;end++){const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end),peak=Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now;}}
+      perf.currentMbps=0;perf.pending=0;perf.samples=[];}}
   }
   begin(route,{playback=false,bytesIn=0}={}) {
     const s=this.route(route), id=route.id||route.alias; s.requests++; if(playback)s.playbackRequests++; s.bytesIn+=Number(bytesIn)||0; s.lastRequest=new Date().toISOString(); this.active.set(id,(this.active.get(id)||0)+1);
     let started=0,streamBytes=0;
-    const perf=this.perfFor(id),total=this.totalPerf,born=performance.now();
-    // Bytes this request added in the current tick (cur) and the previous one (prev): what an early
-    // abort can still take back out of the not-yet-settled rate samples.
-    let tickSeen=this.tickNo||0,cur=0,prev=0;
-    if(playback){started=born;this.ensureSampler();}
+    const perf=this.perfFor(id),total=this.totalPerf;
+    // written/credited: bytes this response sent and how many of them the live rate has counted;
+    // stock: measured pipe fill, credited only if the response completes.
+    const st={born:this.clock(),written:0,credited:0,mark:null,stock:0,decided:false,closed:false,
+      // Move this response's credited total to `target`, taking bytes back if it was over-credited.
+      settle:(target,seconds=1)=>{const delta=target-st.credited;st.credited=target;if(delta)for(const p of [perf,total])spread(p,delta,seconds);}};
+    this.holding.add(st);
+    if(playback){started=performance.now();this.ensureSampler();}
     // This callback runs once per network chunk on unlimited media streams. Keep it to plain
     // additions: Date construction, sorting and timer checks here noticeably reduce peak relay
     // throughput. refreshDay() is driven by begin()/snapshot(), so the dashboard still rolls the
     // UTC day while a long stream remains open without putting clock work in the hot loop.
-    const roll=()=>{const t=this.tickNo||0;if(t!==tickSeen){prev=t===tickSeen+1?cur:0;cur=0;tickSeen=t;}};
-    const addBytes=bytes=>{const amount=Math.max(0,Number(bytes)||0);if(!amount)return;s.bytesOut+=amount;s.monthBytes+=amount;streamBytes+=amount;this.store.data.metrics.daily[this.currentDay]+=amount;perf.pending+=amount;total.pending+=amount;if(tickSeen!==this.tickNo)roll();cur+=amount;};
+    const addBytes=bytes=>{const amount=Math.max(0,Number(bytes)||0);if(!amount)return;s.bytesOut+=amount;s.monthBytes+=amount;streamBytes+=amount;this.store.data.metrics.daily[this.currentDay]+=amount;
+      st.written+=amount;if(st.decided){st.credited+=amount;perf.pending+=amount;total.pending+=amount;}};
     let done=false,headersAt=0;
     const finish=(status=500,bytesOut=0,error=false)=>{
-      if(done)return;done=true;addBytes(bytesOut);s.lastStatus=status;if(error||status>=500)s.errors++;this.active.set(id,Math.max(0,(this.active.get(id)||1)-1));
+      if(done)return;done=true;addBytes(bytesOut);
+      // Completed: the stock drained to the viewer. (An abandoned response is settled by clientAborted.)
+      if(!st.aborted){st.settle(st.written);this.holding.delete(st);}
+      s.lastStatus=status;if(error||status>=500)s.errors++;this.active.set(id,Math.max(0,(this.active.get(id)||1)-1));
       // Average rate counts only real streams (>=1 MiB over >=1 s) so API-sized bodies do not skew it.
       if(playback&&headersAt&&streamBytes>=STREAM_MIN_BYTES){const ms=performance.now()-headersAt;if(ms>=STREAM_MIN_MS){const rate=mbps(streamBytes,ms);pushRing(this.perfFor(id).streams,rate,STREAM_SAMPLES);pushRing(this.totalPerf.streams,rate,STREAM_SAMPLES);}}
       this.emit();
     };
     finish.addBytes=addBytes;
-    // The viewer left before the response finished. Early on, what was "sent" is mostly sitting in
-    // socket buffers: take it back out of the rate (traffic totals keep it; it did leave the origin).
-    finish.clientAborted=()=>{if(performance.now()-born>ABORT_RETRACT_MS)return;roll();
-      for(const p of [perf,total]){const fromPending=Math.min(p.pending,cur);p.pending-=fromPending;if(p.unsettled)p.unsettled.bytes=Math.max(0,p.unsettled.bytes-(prev+cur-fromPending));}
-      cur=0;prev=0;};
+    // The viewer left before the response finished: the stock never reached it. If the close already
+    // ran finish() (stream teardown can report first), take back what that credited.
+    finish.clientAborted=()=>{if(st.aborted)return;st.aborted=true;this.holding.delete(st);
+      st.settle(Math.max(0,st.written-(st.decided?st.stock:(this.pipeBytes??DEFAULT_PIPE_BYTES))));};
     // Called by the proxy when a successful playback response's headers go out to the player.
     finish.firstByte=()=>{if(!playback||headersAt)return;headersAt=performance.now();const ms=headersAt-started;pushRing(this.perfFor(id).ttfb,ms,TTFB_SAMPLES);pushRing(this.totalPerf.ttfb,ms,TTFB_SAMPLES);};
     // Called once per successful playback start with its three phases (ms) and whether the origin
