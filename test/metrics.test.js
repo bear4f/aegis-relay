@@ -41,7 +41,7 @@ test('deleting a node drops its counters from the store and active table',()=>{
   assert.deepEqual(Object.keys(store.data.metrics.routes),[]);
   assert.equal(metrics.active.size,0);
 });
-test('playback quality: TTFB percentiles, 1 s instantaneous/peak rate and per-stream average',async()=>{
+test('playback quality: TTFB percentiles, settled live rate, sustained peak and per-stream average',async()=>{
   const store={data:{},save(){}},metrics=new Metrics(store),route={id:'q1',alias:'q1'};
   // API requests never feed TTFB.
   const api=metrics.begin(route);api.firstByte();api(200,100);
@@ -49,17 +49,24 @@ test('playback quality: TTFB percentiles, 1 s instantaneous/peak rate and per-st
   await new Promise(r=>setTimeout(r,20));
   done.firstByte();done.firstByte(); // idempotent
   done.addBytes(2*1024*1024);
-  metrics.sample(1000); // 2 MiB in the last second
+  metrics.sample(1000); // 2 MiB in the last second, not settled yet
   let node=metrics.snapshot([route]).nodes[0];
   assert.equal(node.ttfbSamples,1);assert.ok(node.ttfbP50>=15&&node.ttfbP50<1000,`ttfb ${node.ttfbP50}`);
-  assert.equal(node.currentMbps,16.8);assert.equal(node.peakMbps,16.8);assert.ok(node.peakAt>0);
-  metrics.sample(1000); // idle tick: current drops, peak stays, sampler stops
+  assert.equal(node.currentMbps,0,'a second is shown only once it has settled');
+  done.addBytes(2*1024*1024);
+  metrics.sample(1000); // first second settles
   node=metrics.snapshot([route]).nodes[0];
-  assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
+  assert.equal(node.currentMbps,16.8);
+  metrics.sample(1000); // second second settles: two 16.8 seconds make the first sustained peak
+  node=metrics.snapshot([route]).nodes[0];
+  assert.equal(node.peakMbps,16.8);assert.ok(node.peakAt>0);
+  metrics.sample(1000); // idle second settles: current drops, peak stays
+  node=metrics.snapshot([route]).nodes[0];
+  assert.equal(node.currentMbps,0);assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
   await new Promise(r=>setTimeout(r,1010));
   done(206,0);
   node=metrics.snapshot([route]).nodes[0];
-  assert.equal(node.avgSamples,1);assert.ok(node.avgMbps>0&&node.avgMbps<17,`avg ${node.avgMbps}`);
+  assert.equal(node.avgSamples,1);assert.ok(node.avgMbps>0&&node.avgMbps<34,`avg ${node.avgMbps}`);
   metrics.sample(1000);assert.equal(metrics.sampler,null,'sampler stops once nothing moves');
   const snap=metrics.snapshot([route]);assert.equal(snap.perf.ttfbSamples,1);assert.equal(snap.perf.peakMbps,16.8);
 });
@@ -68,4 +75,33 @@ test('short playback bodies do not skew the average rate',()=>{
   const done=metrics.begin(route,{playback:true});done.firstByte();done(206,4096);
   assert.equal(metrics.snapshot([route]).nodes[0].avgSamples,0);
   clearInterval(metrics.sampler);
+});
+
+test('bytes of a request the player abandons within seconds are taken back out of the live rate',async()=>{
+  const {Metrics}=await import('../src/metrics.js');
+  const m=new Metrics({data:{},save(){}}),route={id:'r',alias:'r',enabled:true};
+  try{
+    const kept=m.begin(route,{playback:true});
+    const probe=m.begin(route,{playback:true});
+    probe.addBytes(40*1024*1024);probe.clientAborted();probe(206,0,false);   // buffered, never watched
+    kept.addBytes(1.25*1024*1024);m.sample(1000);                              // 10 Mbps really delivered
+    kept.addBytes(1.25*1024*1024);m.sample(1000);
+    const perf=m.snapshot([route]).nodes[0];
+    assert.ok(perf.currentMbps>9&&perf.currentMbps<11,`current ${perf.currentMbps}`);
+    assert.ok(perf.peakMbps<11,`peak ${perf.peakMbps}`);
+    assert.equal(m.snapshot([route]).nodes[0].bytesOut,40*1024*1024+2.5*1024*1024,'traffic totals still count every byte');
+    kept(206,0,false);
+  }finally{clearInterval(m.sampler)}
+});
+
+test('a probe aborted after it was already sampled is still removed before the sample settles',async()=>{
+  const {Metrics}=await import('../src/metrics.js');
+  const m=new Metrics({data:{},save(){}}),route={id:'r',alias:'r',enabled:true};
+  try{
+    const probe=m.begin(route,{playback:true});
+    probe.addBytes(30*1024*1024);m.sample(1000);        // counted into the unsettled second
+    probe.clientAborted();probe(206,0,false);
+    m.sample(1000);
+    assert.equal(m.snapshot([route]).perf.peakMbps,0);
+  }finally{clearInterval(m.sampler)}
 });

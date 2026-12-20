@@ -224,10 +224,10 @@ export class AgentApi {
         // still. Agents have always honoured this field (clamped to a 5s floor), so no probe update
         // is needed, and one that keeps failing to apply backs off on its own error path.
         const pendingConfig=snapshot.revision>Number(agent.appliedRevision||0);
-        // While a machine is moving bytes, ask it back every 3s so the dashboard's live rate trails
+        // While a machine is moving bytes, ask it back every 2s so the dashboard's live rate trails
         // the real one by seconds, not by a 10-15s heartbeat. Idle machines stay on the slow beat.
         const streaming=t=>Number(t?.active)>0||Number(t?.perf?.currentMbps)>0;
-        return this.send(res,200,{protocolVersion:AGENT_PROTOCOL_VERSION,serverTime:nowSeconds(),desiredRevision:snapshot.revision,heartbeatSeconds:pendingConfig||streaming(agent.telemetry)?3:10,agentVersion:this.version,desiredDomain:agent.desiredDomain||'',desiredMode:agent.desiredMode||'',certificateEmail:this.store.data.settings?.certificateEmail||''},requestNonce);
+        return this.send(res,200,{protocolVersion:AGENT_PROTOCOL_VERSION,serverTime:nowSeconds(),desiredRevision:snapshot.revision,heartbeatSeconds:pendingConfig||streaming(agent.telemetry)?2:10,agentVersion:this.version,desiredDomain:agent.desiredDomain||'',desiredMode:agent.desiredMode||'',certificateEmail:this.store.data.settings?.certificateEmail||''},requestNonce);
       }
       if(req.method==='GET'&&url.pathname==='/api/agent/v1/config'){
         const {raw}=await readBody(req),verified=this.verify(req,url,raw);requestNonce=verified.nonce;

@@ -35,7 +35,12 @@ function percentile(values, p) {
   return Math.round(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]);
 }
 function pushRing(list, value, cap) { list.push(value); if (list.length > cap) list.shift(); }
-function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], first: [], warm: [], currentMbps: 0, peakMbps: 0, peakAt: 0, lastBytes: null }; }
+function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], first: [], warm: [], currentMbps: 0, peakMbps: 0, peakAt: 0, pending: 0, unsettled: null, settled: [] }; }
+// Rate samples are settled one tick late so a request the player abandons within its first seconds
+// (players probe the file head and tail and seek before playing) can take its bytes back out first:
+// those bytes only filled socket buffers between the relay and the viewer and were never watched,
+// yet counted as sent they showed several times the viewer's real line speed.
+const ABORT_RETRACT_MS = 3000, CURRENT_WINDOW = 1, PEAK_WINDOW = 3, SETTLED_KEEP = 6;
 function perfView(perf) {
   const avg = perf.streams.length ? Math.round(perf.streams.reduce((sum, value) => sum + value, 0) / perf.streams.length * 10) / 10 : 0;
   return { ttfbP50: percentile(perf.ttfb, 0.5), ttfbP90: percentile(perf.ttfb, 0.9), ttfbSamples: perf.ttfb.length, currentMbps: perf.currentMbps, peakMbps: perf.peakMbps, peakAt: perf.peakAt, avgMbps: avg, avgSamples: perf.streams.length,
@@ -99,36 +104,48 @@ export class Metrics {
   }
   pruneViewers(s) { if (!s.viewers) return; const cutoff = Date.now() - VIEWER_TTL_MS; for (const k of Object.keys(s.viewers)) if ((s.viewers[k].lastSeen || 0) < cutoff) delete s.viewers[k]; }
   perfFor(id){let perf=this.perf.get(id);if(!perf){perf=newPerf();this.perf.set(id,perf);}return perf;}
-  // One tick per second while traffic flows: the byte delta since the last tick is the instantaneous
-  // rate. The timer stops itself once every node has been idle for a tick.
+  // One tick per second while traffic flows. Each tick closes the bytes counted since the previous
+  // one into an unsettled sample and settles the sample before it; the shown rate averages the last
+  // CURRENT_WINDOW settled seconds and the peak is the best PEAK_WINDOW-second average, so a burst
+  // that only filled buffers cannot pose as line speed. The timer stops once everything is idle.
   ensureSampler(){
     if(this.sampler)return;
+    // Bytes counted while no sampler ran (API traffic between plays) belong to no second; drop them.
+    for(const perf of [this.totalPerf,...this.perf.values()]){perf.pending=0;perf.unsettled=null;perf.settled=[];}
     // Divide by the time that really passed: a tick delayed by a busy event loop used to credit
     // several seconds of bytes to one second and report a peak far above the line's real speed.
     this.lastSampleAt=Date.now();
     this.sampler=setInterval(()=>{const now=Date.now(),elapsed=Math.max(SAMPLE_MS/2,now-(this.lastSampleAt||now-SAMPLE_MS));this.lastSampleAt=now;this.sample(elapsed)},SAMPLE_MS);this.sampler.unref?.();
   }
   sample(elapsedMs){
-    const routes=this.store.data.metrics.routes,now=Date.now();let moving=false,total=0;
-    const tick=(perf,bytes)=>{
-      const delta=perf.lastBytes===null?0:Math.max(0,bytes-perf.lastBytes);perf.lastBytes=bytes;
-      perf.currentMbps=mbps(delta,elapsedMs);if(perf.currentMbps>perf.peakMbps){perf.peakMbps=perf.currentMbps;perf.peakAt=now;}
-      return delta;
+    const routes=this.store.data.metrics.routes,now=Date.now();let moving=false;this.tickNo=(this.tickNo||0)+1;
+    const tick=perf=>{
+      if(perf.unsettled){perf.settled.push(mbps(Math.max(0,perf.unsettled.bytes),perf.unsettled.ms));if(perf.settled.length>SETTLED_KEEP)perf.settled.shift();}
+      const busy=perf.pending>0||(perf.unsettled?.bytes||0)>0;
+      perf.unsettled={bytes:perf.pending,ms:elapsedMs};perf.pending=0;
+      const mean=n=>{const list=perf.settled.slice(-n);return list.length?Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10:0;};
+      perf.currentMbps=mean(CURRENT_WINDOW);
+      if(perf.settled.length>=Math.min(PEAK_WINDOW,2)){const peak=mean(PEAK_WINDOW);if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now;}}
+      return busy;
     };
-    for(const [id,perf] of this.perf){const s=routes[id];if(!s){this.perf.delete(id);continue;}const delta=tick(perf,s.bytesOut);if(delta||this.active.get(id))moving=true;}
-    for(const s of Object.values(routes))total+=s.bytesOut;
-    tick(this.totalPerf,total);
-    if(!moving){clearInterval(this.sampler);this.sampler=null;for(const perf of [this.totalPerf,...this.perf.values()]){perf.currentMbps=0;perf.lastBytes=null;}}
+    for(const [id,perf] of this.perf){if(!routes[id]){this.perf.delete(id);continue;}if(tick(perf)||this.active.get(id))moving=true;}
+    if(tick(this.totalPerf))moving=true;
+    if(!moving){clearInterval(this.sampler);this.sampler=null;for(const perf of [this.totalPerf,...this.perf.values()]){perf.currentMbps=0;perf.pending=0;perf.unsettled=null;perf.settled=[];}}
   }
   begin(route,{playback=false,bytesIn=0}={}) {
     const s=this.route(route), id=route.id||route.alias; s.requests++; if(playback)s.playbackRequests++; s.bytesIn+=Number(bytesIn)||0; s.lastRequest=new Date().toISOString(); this.active.set(id,(this.active.get(id)||0)+1);
     let started=0,streamBytes=0;
-    if(playback){started=performance.now();const perf=this.perfFor(id);if(perf.lastBytes===null)perf.lastBytes=s.bytesOut;if(this.totalPerf.lastBytes===null)this.totalPerf.lastBytes=Object.values(this.store.data.metrics.routes).reduce((n,x)=>n+x.bytesOut,0);this.ensureSampler();}
+    const perf=this.perfFor(id),total=this.totalPerf,born=performance.now();
+    // Bytes this request added in the current tick (cur) and the previous one (prev): what an early
+    // abort can still take back out of the not-yet-settled rate samples.
+    let tickSeen=this.tickNo||0,cur=0,prev=0;
+    if(playback){started=born;this.ensureSampler();}
     // This callback runs once per network chunk on unlimited media streams. Keep it to plain
     // additions: Date construction, sorting and timer checks here noticeably reduce peak relay
     // throughput. refreshDay() is driven by begin()/snapshot(), so the dashboard still rolls the
     // UTC day while a long stream remains open without putting clock work in the hot loop.
-    const addBytes=bytes=>{const amount=Math.max(0,Number(bytes)||0);if(!amount)return;s.bytesOut+=amount;s.monthBytes+=amount;streamBytes+=amount;this.store.data.metrics.daily[this.currentDay]+=amount;};
+    const roll=()=>{const t=this.tickNo||0;if(t!==tickSeen){prev=t===tickSeen+1?cur:0;cur=0;tickSeen=t;}};
+    const addBytes=bytes=>{const amount=Math.max(0,Number(bytes)||0);if(!amount)return;s.bytesOut+=amount;s.monthBytes+=amount;streamBytes+=amount;this.store.data.metrics.daily[this.currentDay]+=amount;perf.pending+=amount;total.pending+=amount;if(tickSeen!==this.tickNo)roll();cur+=amount;};
     let done=false,headersAt=0;
     const finish=(status=500,bytesOut=0,error=false)=>{
       if(done)return;done=true;addBytes(bytesOut);s.lastStatus=status;if(error||status>=500)s.errors++;this.active.set(id,Math.max(0,(this.active.get(id)||1)-1));
@@ -137,6 +154,11 @@ export class Metrics {
       this.emit();
     };
     finish.addBytes=addBytes;
+    // The viewer left before the response finished. Early on, what was "sent" is mostly sitting in
+    // socket buffers: take it back out of the rate (traffic totals keep it; it did leave the origin).
+    finish.clientAborted=()=>{if(performance.now()-born>ABORT_RETRACT_MS)return;roll();
+      for(const p of [perf,total]){const fromPending=Math.min(p.pending,cur);p.pending-=fromPending;if(p.unsettled)p.unsettled.bytes=Math.max(0,p.unsettled.bytes-(prev+cur-fromPending));}
+      cur=0;prev=0;};
     // Called by the proxy when a successful playback response's headers go out to the player.
     finish.firstByte=()=>{if(!playback||headersAt)return;headersAt=performance.now();const ms=headersAt-started;pushRing(this.perfFor(id).ttfb,ms,TTFB_SAMPLES);pushRing(this.totalPerf.ttfb,ms,TTFB_SAMPLES);};
     // Called once per successful playback start with its three phases (ms) and whether the origin
