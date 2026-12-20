@@ -27,7 +27,7 @@ export function summarizeViewers(viewers, limit = 200) {
 // day's peak 1-second rate and the average delivered rate of recent streams. Sampling runs on a 1 s
 // timer that only exists while bytes are moving, so the per-chunk streaming path gains nothing but a
 // plain addition.
-const TTFB_SAMPLES = 64, STREAM_SAMPLES = 32, STREAM_MIN_BYTES = 1024 * 1024, STREAM_MIN_MS = 1000, SAMPLE_MS = 1000, IDLE_MS = 10_000;
+const TTFB_SAMPLES = 64, STREAM_SAMPLES = 32, STREAM_MIN_BYTES = 1024 * 1024, STREAM_MIN_MS = 1000, SAMPLE_MS = 1000, IDLE_MS = 10_000, STOP_GRACE_MS = 1200;
 const mbps = (bytes, ms) => ms > 0 ? Math.round(bytes * 8 / ms / 100) / 10 : 0; // bytes per ms -> Mbps, 0.1 precision
 function percentile(values, p) {
   if (!values.length) return 0;
@@ -49,7 +49,7 @@ function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], firs
 // later bytes count as written. The stock is credited if the response completes and dropped if it is
 // abandoned. Measured stocks teach the machine's pipe size, used for responses not yet measured.
 // Traffic totals always count every byte.
-const CURRENT_WINDOW = 2, PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024;
+const CURRENT_WINDOW = 1, PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024;
 // Book `bytes` (negative takes back) over the last `seconds` of a perf. A response's provisional
 // credit lands in the seconds it was running, so its true-up re-levels those seconds: their total
 // plus the correction is shared evenly between them and the second now accumulating. That keeps a
@@ -86,7 +86,7 @@ export class Metrics {
   constructor(store,{clock=()=>performance.now()}={}) {
     this.clock=clock;
     this.store=store; this.active=new Map(); this.listeners=new Set(); this.tickListeners=new Set(); this.currentDay='';
-    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.inflight=new Set(); this.tickNo=0;
+    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.inflight=new Set(); this.streams=new Map(); this.streamTotal=0; this.closedAt=new Map(); this.lastClose=0; this.stopTimer=null; this.tickNo=0;
     store.data.metrics ||= { startedAt:new Date().toISOString(), routes:{}, daily:{} };
     this.refreshDay();
   }
@@ -160,8 +160,8 @@ export class Metrics {
     const tick=perf=>{
       const busy=perf.pending>0;perf.samples.push(mbps(perf.pending,elapsedMs));perf.pending=0;
       if(perf.samples.length>SAMPLES_KEEP)perf.samples.shift();
-      // Players fetch in bursts (fill the buffer, pause, fill again), so a single second swings between
-      // full line speed and zero; like the players themselves, show the average of the last few seconds.
+      // Like a server probe, the live rate is the last second as it was: it rises in the first second
+      // a player pulls and falls in the second it stops, bursts and all.
       {const list=perf.samples.slice(-CURRENT_WINDOW);perf.currentMbps=Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;}
       const peakAt=end=>{const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end);return Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;};
       // The peak looks PEAK_LAG seconds back: by then the responses of those seconds have been
@@ -171,6 +171,7 @@ export class Metrics {
     };
     for(const [id,perf] of this.perf){if(!routes[id]){this.perf.delete(id);continue;}if(tick(perf)||this.active.get(id))moving=true;}
     if(tick(this.totalPerf))moving=true;
+    this.zeroStopped();
     if(this.holding.size)moving=true;
     if(!moving){clearInterval(this.sampler);this.sampler=null;for(const perf of [this.totalPerf,...this.perf.values()]){
       for(let end=Math.max(2,perf.samples.length-PEAK_LAG+1);end<=perf.samples.length;end++){const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end),peak=Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now;}}
@@ -189,6 +190,7 @@ export class Metrics {
       settle:(target,seconds=1)=>{const delta=target-st.credited;st.credited=target;if(delta)for(const p of [perf,total])spread(p,delta,seconds);}};
     st.node=route.alias||id;st.routeId=id;st.playback=playback;st.bornAt=Date.now();st.last=st.bornAt;st.seen=0;
     this.holding.add(st);this.inflight.add(st);
+    if(playback){this.streams.set(id,(this.streams.get(id)||0)+1);this.streamTotal++;clearTimeout(this.stopTimer);}
     if(playback){started=performance.now();this.ensureSampler();}
     // This callback runs once per network chunk on unlimited media streams. Keep it to plain
     // additions: Date construction, sorting and timer checks here noticeably reduce peak relay
@@ -199,6 +201,12 @@ export class Metrics {
     let done=false,headersAt=0;
     const finish=(status=500,bytesOut=0,error=false)=>{
       if(done)return;done=true;addBytes(bytesOut);this.inflight.delete(st);
+      // The last stream closing drops the live rate to zero at once and tells listeners right away,
+      // rather than at the next tick.
+      if(playback){const left=Math.max(0,(this.streams.get(id)||1)-1);this.streams.set(id,left);this.streamTotal=Math.max(0,this.streamTotal-1);
+        if(!left)this.closedAt.set(id,this.clock());
+        // Players that fetch chunk by chunk reopen within a fraction of a second; a real stop does not.
+        if(!this.streamTotal){this.lastClose=this.clock();clearTimeout(this.stopTimer);this.stopTimer=setTimeout(()=>{if(this.zeroStopped())this.pulse()},STOP_GRACE_MS);this.stopTimer.unref?.();}}
       // Completed: the stock drained to the viewer. (An abandoned response is settled by clientAborted.)
       if(!st.aborted){st.settle(st.written);this.holding.delete(st);}
       s.lastStatus=status;if(error||status>=500)s.errors++;this.active.set(id,Math.max(0,(this.active.get(id)||1)-1));
@@ -212,7 +220,7 @@ export class Metrics {
     finish.clientAborted=()=>{if(st.aborted)return;st.aborted=true;this.holding.delete(st);
       st.settle(Math.max(0,st.written-(st.decided?st.stock:(this.pipeBytes??DEFAULT_PIPE_BYTES))));};
     // Called by the proxy when a successful playback response's headers go out to the player.
-    finish.firstByte=()=>{if(!playback||headersAt)return;headersAt=performance.now();const ms=headersAt-started;pushRing(this.perfFor(id).ttfb,ms,TTFB_SAMPLES);pushRing(this.totalPerf.ttfb,ms,TTFB_SAMPLES);};
+    finish.firstByte=()=>{if(!playback||headersAt)return;this.pulse();headersAt=performance.now();const ms=headersAt-started;pushRing(this.perfFor(id).ttfb,ms,TTFB_SAMPLES);pushRing(this.totalPerf.ttfb,ms,TTFB_SAMPLES);};
     // Called once per successful playback start with its three phases (ms) and whether the origin
     // socket came warm out of the pool (the pre-warm hit rate).
     finish.phases=({connect=0,wait=0,first=0,warm=false}={})=>{if(!playback||finish.phased)return;finish.phased=true;
@@ -237,6 +245,14 @@ export class Metrics {
     return{by,total};}
   // The longest-open requests, for the per-machine connection list (admin only, no addresses).
   inflightList(limit=20,now=Date.now()){return[...this.inflight].sort((a,b)=>a.bornAt-b.bornAt).slice(0,limit).map(st=>({node:String(st.node),kind:st.playback?'stream':'request',ageSec:Math.round((now-st.bornAt)/1000),idleSec:Math.round((now-st.last)/1000),bytes:st.written}));}
+  // Out-of-band notice: a stream opened or closed, so the live view changed before the next tick.
+  // A node, or the whole machine, with no playback stream open for STOP_GRACE_MS is not being watched:
+  // its live rate reads zero at once, whatever the last partial second held. True if anything changed.
+  zeroStopped(){const t=this.clock();let changed=false;
+    for(const [id,perf] of this.perf)if(!this.streams.get(id)&&this.closedAt.has(id)&&t-this.closedAt.get(id)>=STOP_GRACE_MS-50&&perf.currentMbps){perf.currentMbps=0;changed=true;}
+    if(!this.streamTotal&&this.lastClose&&t-this.lastClose>=STOP_GRACE_MS-50&&this.totalPerf.currentMbps){this.totalPerf.currentMbps=0;changed=true;}
+    return changed;}
+  pulse(){for(const fn of this.tickListeners){try{fn()}catch{}}}
   onTick(fn){this.tickListeners.add(fn);return()=>this.tickListeners.delete(fn)}
   // The few numbers a probe-style live display needs, cheap enough to send every second.
   liveView(){const {by,total}=this.connections(),nodes=[];for(const [id,perf] of this.perf){const c=by.get(id);nodes.push({id,currentMbps:perf.currentMbps,active:c?.active||0,idle:c?.idle||0,waiting:c?.waiting||0});}

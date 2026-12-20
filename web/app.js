@@ -1125,7 +1125,7 @@ function showDashboard(){
 // The live rate arrives on its own small event about once a second (probe style); fold it into the
 // last full snapshot so every place that shows a rate reads the same, current number.
 function mergeLive(data){
-  const live=state.live;if(!data||!live||Date.now()-live.receivedAt>5000)return;
+  const live=state.live;if(!data||!live)return;
   for(const m of data.machines||[]){const r=live.machines?.[m.id];if(!r||!m.telemetry)continue;
     m.telemetry.perf={...(m.telemetry.perf||{}),currentMbps:r.mbps};if(r.active!==undefined){m.telemetry.active=r.active;m.telemetry.idle=r.idle||0;m.telemetry.waiting=r.waiting||0;}
     for(const n of m.telemetry.nodes||[])if(n.id in (r.nodes||{}))n.currentMbps=r.nodes[n.id];}
@@ -1175,7 +1175,6 @@ async function streamDashboard(){
         setConnection(true);
         if(event==='rate'){applyLive(JSON.parse(line.slice(5)));continue}
         state.dashboard=JSON.parse(line.slice(5));
-        mergeLive(state.dashboard);
         showDashboard();
       }
     }
