@@ -90,11 +90,21 @@ export function parseLibrary(text) {
   return { name:String(data?.name || '').slice(0, 60), icons };
 }
 
+const THUMB_CONCURRENCY = 4, THUMB_RETRY_MS = 60_000;
 export class NodeIcons {
   constructor({ dir, fetch = fetchBounded, now = () => Date.now() } = {}) {
     this.dir = dir; this.fetch = fetch; this.now = now;
     this.libraries = new Map(); this.pending = new Map();
     this.thumbs = new Map(); this.thumbBytes = 0;
+    // Opening a library asks for dozens of thumbnails at once; going to GitHub with all of them in
+    // parallel gets the panel throttled or timed out. Share in-flight downloads, run a few at a time,
+    // and remember a failure briefly instead of retrying it on every scroll.
+    this.thumbJobs = new Map(); this.failed = new Map(); this.active = 0; this.waiting = [];
+  }
+  async slot(task) {
+    if (this.active >= THUMB_CONCURRENCY) await new Promise(resolve => this.waiting.push(resolve));
+    this.active++;
+    try { return await task(); } finally { this.active--; this.waiting.shift()?.(); }
   }
   // Default libraries plus the admin's own, each addressed by a short id the browser can use.
   list(custom = []) {
@@ -123,13 +133,25 @@ export class NodeIcons {
     if (!Number.isInteger(Number(index)) || !item) throw Object.assign(new Error('图标不存在'), { status:404 });
     const cached = this.thumbs.get(item.url);
     if (cached) { this.thumbs.delete(item.url); this.thumbs.set(item.url, cached); return cached; }
-    const body = await this.fetch(item.url, { maxBytes:MAX_NODE_ICON_BYTES, accept:'image/*' });
-    const kind = imageKind(body);
-    if (!kind) throw new Error('该图标不是 PNG、JPG、GIF 或 WebP 图片');
-    const entry = { body, type:TYPES[kind], kind, name:item.name };
-    this.thumbs.set(item.url, entry); this.thumbBytes += body.length;
-    for (const [key, old] of this.thumbs) { if (this.thumbBytes <= THUMB_CACHE_BYTES) break; this.thumbs.delete(key); this.thumbBytes -= old.body.length; }
-    return entry;
+    const miss = this.failed.get(item.url);
+    if (miss && this.now() - miss.at < THUMB_RETRY_MS) throw new Error(miss.message);
+    if (this.thumbJobs.has(item.url)) return this.thumbJobs.get(item.url);
+    const job = this.slot(async () => {
+      const body = await this.fetch(item.url, { maxBytes:MAX_NODE_ICON_BYTES, accept:'image/*' });
+      const kind = imageKind(body);
+      if (!kind) throw new Error('该图标不是 PNG、JPG、GIF 或 WebP 图片');
+      const entry = { body, type:TYPES[kind], kind, name:item.name };
+      this.thumbs.set(item.url, entry); this.thumbBytes += body.length;
+      for (const [key, old] of this.thumbs) { if (this.thumbBytes <= THUMB_CACHE_BYTES) break; this.thumbs.delete(key); this.thumbBytes -= old.body.length; }
+      this.failed.delete(item.url);
+      return entry;
+    }).catch(error => {
+      this.failed.set(item.url, { at:this.now(), message:error.message });
+      if (this.failed.size > 2000) this.failed.delete(this.failed.keys().next().value);
+      throw error;
+    }).finally(() => this.thumbJobs.delete(item.url));
+    this.thumbJobs.set(item.url, job);
+    return job;
   }
   store(body) {
     const kind = imageKind(body);

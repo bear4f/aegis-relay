@@ -46,3 +46,20 @@ test('a picked icon is fetched by the panel, stored under its hash and pruned on
   assert.equal(icons.has(name), false);
   fs.rmSync(dir, { recursive:true, force:true });
 });
+
+test('thumbnails download a few at a time, share duplicates and remember failures briefly', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icons-')); let active = 0, peak = 0, calls = 0, t = 0;
+  const icons = Array.from({ length: 20 }, (_, i) => ({ name: `n${i}`, url: `https://img.example/${i}.png` }));
+  const fetch = async url => {
+    if (url.endsWith('.json')) return Buffer.from(JSON.stringify({ name: 'L', icons }));
+    calls++; active++; peak = Math.max(peak, active); await new Promise(r => setTimeout(r, 5)); active--;
+    if (url.endsWith('/19.png')) throw new Error('下载超时');
+    return png;
+  };
+  const store = new NodeIcons({ dir, fetch, now: () => t }), lib = { id: 'x', url: 'https://lib.example/l.json' };
+  const results = await Promise.allSettled([...Array.from({ length: 20 }, (_, i) => store.image(lib, i)), store.image(lib, 0), store.image(lib, 1)]);
+  assert.ok(peak <= 4, `peak ${peak}`); assert.equal(calls, 20);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 21);
+  await assert.rejects(store.image(lib, 19), /下载超时/); assert.equal(calls, 20, 'a recent failure is not retried');
+  t += 61_000; await assert.rejects(store.image(lib, 19)); assert.equal(calls, 21);
+});

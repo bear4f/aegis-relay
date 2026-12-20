@@ -147,9 +147,9 @@ label>small,.form-grid small{font-weight:400;color:var(--text-3);line-height:1.5
 .sidebar nav button.active{background:var(--rail-on);color:var(--rail-ink);font-weight:500}
 .sidebar nav button.active:before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:2px;border-radius:2px;background:var(--rail-accent)}
 .sidebar-foot{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px}
-.security-state{font:12px var(--mono);color:var(--rail-text)}
+.security-state{font:12px var(--mono);color:var(--rail-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .sidebar .build-id{color:var(--rail-text);opacity:.7}
-.sidebar-foot .text-btn{color:var(--rail-text);font-size:12px}
+.sidebar-foot .text-btn{color:var(--rail-text);font-size:12px;white-space:nowrap;flex-shrink:0}
 .sidebar-foot .text-btn:hover{color:var(--rail-ink)}
 
 .workspace{margin-left:var(--sidebar);min-height:100vh;display:flex;flex-direction:column;background:var(--bg)}
@@ -627,6 +627,7 @@ b.lat{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;wh
 .icon-grid img{width:48px;height:48px;border-radius:11px;object-fit:cover;background:var(--surface-2)}
 .icon-grid span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .icon-grid .empty-state{grid-column:1/-1}
+.icon-grid button.failed img{outline:1px dashed var(--amber);outline-offset:-1px}
 .icon-more{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 .icon-more summary{cursor:pointer;font-size:13px;color:var(--text-3)}
 
