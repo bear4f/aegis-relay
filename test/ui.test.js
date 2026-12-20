@@ -88,7 +88,7 @@ test('a broken third-party APT repo cannot abort installers or entry reconfigura
 test('agent cards can be renamed and reordered from the panel',()=>{const js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8'),css=fs.readFileSync(new URL('../web/style.css',import.meta.url),'utf8'),server=fs.readFileSync(new URL('../src/server.js',import.meta.url),'utf8');
   // rename: the PATCH endpoint already accepted a name, the card just had no field for it
   assert.match(js,/class="agent-name"/);
-  assert.match(js,/JSON\.stringify\(\{name,routeIds\}\)/);
+  assert.match(js,/JSON\.stringify\(\{name,routeIds,bandwidthMbps\}\)/);
   assert.match(js,/机器名称不能为空/);
   // the name is edited in place on the card title, not in a separate labelled row
   assert.match(js,/<h3><label class="agent-name-wrap"[^>]*><input class="agent-name"/);

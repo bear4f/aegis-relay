@@ -69,7 +69,9 @@ function normalizeNode(route) {
     showOnHome:route.showOnHome===true,clientProfile:clientProfile(route.clientProfile),streamRewrite:streamRewrite(route.streamRewrite),
     speedLimitMbps:Number(route.speedLimitMbps||0),monthlyQuotaGB:Number(route.monthlyQuotaGB||0),access,
     // Only present when enabled, so existing snapshots (and their hashes) are unchanged.
-    ...(route.mediaDirect===true?{mediaDirect:true}:{})
+    ...(route.mediaDirect===true?{mediaDirect:true}:{}),
+    ...(route.priority===true?{priority:true}:{}),
+    ...(Number(route.machineCapMbps)>0?{machineCapMbps:Math.min(100_000,Number(route.machineCapMbps))}:{})
   };
 }
 

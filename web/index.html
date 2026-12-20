@@ -92,6 +92,16 @@
             <div><small>平均播放速率</small><strong id="avg-rate"></strong><em id="avg-samples"></em></div>
             <div><small>启播耗时 P90</small><strong id="p90-time"></strong><em id="ttfb-samples"></em></div>
           </div>
+          <div id="startup-split" class="startup-split" hidden>
+            <div class="split-head"><small>起播耗时拆分 · P50</small><em id="split-verdict"></em></div>
+            <div class="split-bar" aria-hidden="true"><i class="s-connect"></i><i class="s-wait"></i><i class="s-first"></i></div>
+            <div class="split-legend">
+              <span title="从反代收到请求到连上 Emby（TCP 与 TLS 握手，含失败重试）。用预热好的连接时接近 0。"><b class="s-connect"></b>连上游<strong id="ph-connect"></strong></span>
+              <span title="请求发出后等 Emby 返回响应头：打开文件、转码起步都算在这里。"><b class="s-wait"></b>等 Emby 响应<strong id="ph-wait"></strong></span>
+              <span title="收到响应头到第一块视频数据发给播放器。"><b class="s-first"></b>首个数据块<strong id="ph-first"></strong></span>
+              <span class="split-warm" title="起播时直接用上预热好的上游连接的比例。比例低说明预热没赶上，起播要现场握手。">预热命中<strong id="warm-rate"></strong></span>
+            </div>
+          </div>
         </article>
         </div>
         <article class="panel machine-panel"><div class="panel-head"><h3>代理机器</h3><button data-jump="agents" class="link-btn">管理</button></div><div id="dashboard-machines" class="machine-overview"></div></article>
@@ -182,6 +192,7 @@
         <label>节点标签<input id="tags" placeholder="家庭, 4K"></label>
         <label>视频跳转方式<select id="media-direct"><option value="false">由反代中转（默认）</option><option value="true">交给播放器直连</option></select><small>仅当上游把视频跳转到网盘或 CDN 时生效。直连可绕开本机带宽上限，但播放器必须能访问那个地址，且这部分流量不计入统计、配额和限速。</small></label>
         <label>限速 Mbps<input id="speed-limit" type="number" min="0" placeholder="0 = 不限速"></label>
+        <label>带宽优先级<select id="priority"><option value="false">普通</option><option value="true">优先</option></select><small>只在机器设置了总带宽、线路跑满时起作用：优先节点按普通节点 4 倍的份额分带宽。</small></label>
         <label>月配额 GB<input id="monthly-quota" type="number" min="0" placeholder="0 = 不限额"></label>
         <label>维护提醒周期（天）<input id="reminder-days" type="number" min="0" max="365" placeholder="0 = 不提醒"></label>
         <label>可疑设备数预警阈值<input id="access-threshold" type="number" min="0" max="100000" placeholder="0 = 不预警"><small>30 天内不同<b>设备</b>数超过此数就在“访问监控”和节点上标黄，用于发现被转分发。按设备数而非 IP：大陆动态 IP（WiFi/5G）经常变，但一个家庭的设备数是有限的。自用建议 3–8。</small></label>
