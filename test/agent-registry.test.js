@@ -125,7 +125,7 @@ test('a machine with un-applied configuration is asked to check back sooner', ()
   const source=fs.readFileSync(new URL('../src/agent-api.js',import.meta.url),'utf8');
   const beat=source.match(/heartbeatSeconds:[^,]+/);
   assert.ok(beat,'check-in must send a heartbeat interval');
-  assert.ok(source.includes('heartbeatSeconds:pendingConfig||streaming(agent.telemetry)?2:10'),'pending config or live traffic gets a 2s beat, idle machines 10s');
+  assert.ok(source.includes('heartbeatSeconds:pendingConfig?2:streaming(agent.telemetry)?(liveFresh(agent)?5:2):10'),'pending config gets a 2s beat; live traffic 2s, or 5s when the 1s live channel carries the rate; idle machines 10s');
   assert.match(source,/const streaming=t=>Number\(t\?\.active\)>0/);
   assert.match(source,/const pendingConfig=snapshot\.revision>Number\(agent\.appliedRevision\|\|0\)/);
   // 30s was long enough that a de-selected node looked like it had not been removed at all

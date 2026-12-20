@@ -49,7 +49,7 @@ function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], firs
 // later bytes count as written. The stock is credited if the response completes and dropped if it is
 // abandoned. Measured stocks teach the machine's pipe size, used for responses not yet measured.
 // Traffic totals always count every byte.
-const CURRENT_WINDOW = 3, PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024;
+const CURRENT_WINDOW = 2, PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024;
 // Book `bytes` (negative takes back) over the last `seconds` of a perf. A response's provisional
 // credit lands in the seconds it was running, so its true-up re-levels those seconds: their total
 // plus the correction is shared evenly between them and the second now accumulating. That keeps a
@@ -85,7 +85,7 @@ export class ThrottleTransform extends Transform {
 export class Metrics {
   constructor(store,{clock=()=>performance.now()}={}) {
     this.clock=clock;
-    this.store=store; this.active=new Map(); this.listeners=new Set(); this.currentDay='';
+    this.store=store; this.active=new Map(); this.listeners=new Set(); this.tickListeners=new Set(); this.currentDay='';
     this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.tickNo=0;
     store.data.metrics ||= { startedAt:new Date().toISOString(), routes:{}, daily:{} };
     this.refreshDay();
@@ -172,6 +172,8 @@ export class Metrics {
     if(!moving){clearInterval(this.sampler);this.sampler=null;for(const perf of [this.totalPerf,...this.perf.values()]){
       for(let end=Math.max(2,perf.samples.length-PEAK_LAG+1);end<=perf.samples.length;end++){const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end),peak=Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now;}}
       perf.currentMbps=0;perf.pending=0;perf.samples=[];}}
+    // Live-rate listeners hear every tick, including the last one that drops the rate to zero.
+    for(const fn of this.tickListeners){try{fn()}catch{}}
   }
   begin(route,{playback=false,bytesIn=0}={}) {
     const s=this.route(route), id=route.id||route.alias; s.requests++; if(playback)s.playbackRequests++; s.bytesIn+=Number(bytesIn)||0; s.lastRequest=new Date().toISOString(); this.active.set(id,(this.active.get(id)||0)+1);
@@ -222,5 +224,9 @@ export class Metrics {
   drop(routeId){delete this.store.data.metrics.routes[routeId];this.active.delete(routeId);this.perf.delete(routeId)}
   retainOnly(routeIds){const keep=new Set(routeIds);for(const id of Object.keys(this.store.data.metrics.routes))if(!keep.has(id))this.drop(id)}
   subscribe(fn){this.listeners.add(fn);return()=>this.listeners.delete(fn)}
+  onTick(fn){this.tickListeners.add(fn);return()=>this.tickListeners.delete(fn)}
+  // The few numbers a probe-style live display needs, cheap enough to send every second.
+  liveView(){const nodes=[];for(const [id,perf] of this.perf)nodes.push({id,currentMbps:perf.currentMbps,active:this.active.get(id)||0});
+    let active=0;for(const n of this.active.values())active+=n;return{totalMbps:this.totalPerf.currentMbps,active,nodes};}
   emit(){for(const fn of this.listeners)fn()}
 }
