@@ -980,7 +980,7 @@ function updateNotice(a,local,current){
 // Machines that would show an 更新 button: remote, reachable, unit installed, behind the panel, idle.
 function agentOutdated(a){return a.transport!=='loopback'&&!!a.agentVersion&&!!state.panelVersion&&!(a.agentVersion===state.panelVersion&&(!state.panelBuild||a.agentBuild===state.panelBuild))}
 function updatableAgents(){return state.agents.filter(a=>agentOutdated(a)&&a.canRemoteUpdate&&a.status!=='offline'&&!a.updatePending&&!['pending','applying'].includes(a.updateStatus?.state))}
-function renderUpdateAll(){const btn=$('#update-all-agents');if(!btn)return;const n=updatableAgents().length;btn.hidden=!n;btn.textContent=`全部更新（${n}）`}
+function renderUpdateAll(){const btn=$('#update-all-agents');if(!btn)return;const remote=state.agents.some(a=>a.transport!=='loopback'),n=updatableAgents().length;btn.hidden=!remote;btn.disabled=!n;btn.textContent=n?`全部更新（${n}）`:'全部已最新';btn.title=n?'':'没有落后于面板的在线机器'}
 $('#update-all-agents').onclick=async()=>{const list=updatableAgents(),btn=$('#update-all-agents');if(!list.length)return;if(!await confirmAction(`向 ${list.length} 台机器下发更新？每台更新时会短暂重启代理程序。`))return;btn.disabled=true;let ok=0;const fails=[];for(const a of list){try{await call(`/agents/${a.id}/update`,{method:'POST'});ok++}catch(e){fails.push(`${a.name||a.id}：${e.message}`)}}btn.disabled=false;toast(fails.length?`已下发 ${ok} 台，${fails.length} 台失败：${fails[0]}`:`已向 ${ok} 台机器下发更新`,!!fails.length);await loadAgents();watchAgentUpdates()};
 function watchAgentUpdates(){
   clearTimeout(updateWatchTimer);updateWatchUntil=Math.max(updateWatchUntil,Date.now()+20*60_000);
