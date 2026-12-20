@@ -118,15 +118,25 @@ export function serveCachedImage(req, res, entry) {
 }
 
 // Collects a response body for the cache while it streams to the client; gives up past the cap.
+// Images still downloading are held outside the LRU, so a fast scroll through a large library could
+// pile up far more than the cache cap. All in-flight collections share one byte budget: past it, an
+// image is still streamed to the player as usual, just not kept for the cache.
+export const IMAGE_INFLIGHT_MAX_BYTES = 32 * 1024 * 1024;
+let inflightBytes = 0;
+export const imageInflightBytes = () => inflightBytes;
 export function collectImage(stream, onDone) {
-  const chunks = []; let size = 0, over = false;
+  const chunks = []; let size = 0, over = false, held = 0;
+  const release = () => { inflightBytes -= held; held = 0; };
+  const giveUp = () => { over = true; chunks.length = 0; release(); };
   stream.on('data', chunk => {
     if (over) return;
     size += chunk.length;
-    if (size > IMAGE_CACHE_MAX_ENTRY_BYTES) { over = true; chunks.length = 0; return; }
-    chunks.push(chunk);
+    if (size > IMAGE_CACHE_MAX_ENTRY_BYTES || inflightBytes + chunk.length > IMAGE_INFLIGHT_MAX_BYTES) return giveUp();
+    chunks.push(chunk); held += chunk.length; inflightBytes += chunk.length;
   });
-  stream.on('end', () => { if (!over) onDone(Buffer.concat(chunks, size)); });
+  stream.on('end', () => { if (over) return; const body = Buffer.concat(chunks, size); release(); onDone(body); });
+  stream.on('close', release);
+  stream.on('error', giveUp);
 }
 
 export const sharedImageCache = new ImageCache();

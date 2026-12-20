@@ -79,3 +79,16 @@ test('thumbnails are kept on disk and background warming never delays what the a
   const img = await b.image(lib, 3); assert.equal(img.kind, 'png'); assert.equal(calls, before, 'served from the disk cache after a restart');
   assert.equal(b.prune(new Set()), 0, 'the cache folder is not treated as stored icons');
 });
+
+test('images still downloading share one memory budget and are dropped from caching past it', async () => {
+  const { collectImage, imageInflightBytes, IMAGE_INFLIGHT_MAX_BYTES } = await import('../src/image-cache.js');
+  const { PassThrough } = await import('node:stream');
+  const streams = [], done = []; const chunk = Buffer.alloc(3 * 1024 * 1024, 1);
+  for (let i = 0; i < 16; i++) { const s = new PassThrough(); s.resume(); collectImage(s, body => done.push(body.length)); s.write(chunk); streams.push(s); }
+  await new Promise(r => setImmediate(r));
+  assert.ok(imageInflightBytes() <= IMAGE_INFLIGHT_MAX_BYTES, `in flight ${imageInflightBytes()}`);
+  for (const s of streams) s.end();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(imageInflightBytes(), 0);
+  assert.equal(done.length, Math.floor(IMAGE_INFLIGHT_MAX_BYTES / chunk.length));
+});
