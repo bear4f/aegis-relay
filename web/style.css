@@ -171,6 +171,7 @@ label>small,.form-grid small{font-weight:400;color:var(--text-3);line-height:1.5
 
 .page{display:flex;flex-direction:column;gap:24px;padding:28px 40px 64px;width:100%;max-width:1840px}
 .section-intro{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.agent-intro-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .section-intro p{color:var(--text-3);font-size:13px;max-width:760px}
 .inline-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .panel .inline-actions{margin-top:18px}
