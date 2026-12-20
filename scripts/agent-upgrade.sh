@@ -47,6 +47,34 @@ EOF
   systemctl daemon-reload
   systemctl enable --now aegis-relay-agent-domain.path
 fi
+# Panel-triggered updates: the agent drops an id-only request file; this unit runs the official update.
+if command -v systemctl >/dev/null 2>&1; then
+  install -m 0755 "$TMP_DIR/source/scripts/agent-host-update.sh" "$INSTALL_DIR/agent-host-update.sh"
+  cat > /etc/systemd/system/aegis-relay-agent-update.service <<EOF
+[Unit]
+Description=AegisRelay agent update requested from the panel
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=1200
+ExecStart=/bin/sh $INSTALL_DIR/agent-host-update.sh
+EOF
+  cat > /etc/systemd/system/aegis-relay-agent-update.path <<EOF
+[Unit]
+Description=Watch AegisRelay agent update requests
+
+[Path]
+PathExists=$INSTALL_DIR/data/host-update-request.json
+Unit=aegis-relay-agent-update.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now aegis-relay-agent-update.path
+  printf '1\n' > "$INSTALL_DIR/data/host-update-ready"; chmod 644 "$INSTALL_DIR/data/host-update-ready"
+fi
 cd "$INSTALL_DIR"; docker build -f Dockerfile.agent -t aegis-relay-agent:local .
 compose(){ if docker compose version >/dev/null 2>&1; then docker compose -f compose.agent.yml "$@"; else docker-compose -f compose.agent.yml "$@"; fi; }
 # Parse-check the freshly downloaded Compose file BEFORE touching the running container. The recovery

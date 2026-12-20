@@ -140,6 +140,23 @@ function recordRate(value){
 }
 // The chart's top is a round number whose thirds are round too, so the grid labels read 0/150/300/450.
 function niceTop(peak){const step=Math.max(1,peak)/3,mag=10**Math.floor(Math.log10(step)),nice=[1,1.5,2,2.5,3,4,5,6,8,10].find(v=>v*mag>=step)*mag;return Math.max(3,nice*3)}
+// Per-second samples spike whenever a player fills its buffer and pauses. The smooth view averages
+// the last few seconds (never across a gap) for the line, the tooltip and the big number; the peak
+// stays the true one-second maximum.
+const SMOOTH_KEY='aegis-rate-smooth',SMOOTH_MS=5000;
+let smoothRate=(()=>{try{return localStorage.getItem(SMOOTH_KEY)==='1'}catch{return false}})();
+function smoothSeries(list){
+  const out=[];let from=0,sum=0;
+  list.forEach((s,i)=>{
+    if(i&&s.at-list[i-1].at>30000){from=i;sum=0}
+    sum+=s.value;
+    while(list[from].at<=s.at-SMOOTH_MS){sum-=list[from].value;from++}
+    out.push({...s,value:Math.round(sum/(i-from+1)*10)/10});
+  });
+  return out;
+}
+const shownRate=raw=>smoothRate&&samples.length?smoothSeries(samples).at(-1).value:raw;
+function paintSmoothToggle(){const b=$('#rate-smooth');b.setAttribute('aria-pressed',String(smoothRate));b.classList.toggle('on',smoothRate)}
 function paintRate(){
   // Only a panel that just started has fewer than two points; say so instead of leaving a chart that looks unloaded.
   $('#rate-note').hidden=samples.length>=2;
@@ -147,7 +164,7 @@ function paintRate(){
   const end=samples.at(-1).at,peak=Math.max(...samples.map(s=>s.value)),top=niceTop(peak);
   write($('#rate-peak'),'峰值 '+rateText(peak,true));
   $$('#rate-y span').forEach((el,i)=>write(el,top>=1000?(top*(3-i)/3000).toFixed(top%3000?1:0)+'G':String(Math.round(top*(3-i)/3))));
-  plot=samples.map(s=>({...s,x:100*(1-(end-s.at)/windowMs),y:96-84*s.value/top}));
+  plot=(smoothRate?smoothSeries(samples):samples).map(s=>({...s,x:100*(1-(end-s.at)/windowMs),y:96-84*s.value/top}));
   let line='',area='',start;
   plot.forEach(({x,y,at},i)=>{
     const move=!i||at-plot[i-1].at>30000;
@@ -283,9 +300,9 @@ function renderDashboard(data){
   renderStartupSplit(q);
   figure('#peak-rate',rateText(q.peakMbps));
   figure('#avg-rate',rateText(q.avgMbps));
-  figure('#current-rate',available?rateText(rate,true):'—');
   seedRate(data.rateHistory);
   if(available)recordRate(rate);
+  figure('#current-rate',available?rateText(shownRate(rate),true):'—');
   dailyChart(days);
   renderMachines(machines,data);
   renderRouteMap(machines);
@@ -351,7 +368,8 @@ function lineBadge(route){return`<span class="line-badge${route.enabled===false?
 function originHost(route){try{return new URL(route.upstreams[0]).host}catch{return'源站'}}
 
 const mapHost=$('#dashboard-nodes');
-const mapState={signature:'',locked:'',hover:'',matrix:false,edges:[],stations:[],buttons:new Map()};
+const MAP_VIEW_KEY='aegis-map-view';
+const mapState={signature:'',locked:'',hover:'',matrix:(()=>{try{return localStorage.getItem(MAP_VIEW_KEY)==='matrix'}catch{return false}})(),edges:[],stations:[],buttons:new Map()};
 function routeInfo(r,machines){
   const serving=machines.filter(m=>m.routeIds?.includes(r.id));
   const live=serving.filter(healthy);
@@ -396,6 +414,7 @@ function highlightLines(){
   for(const e of mapState.edges){
     const bright=!key||e.from===key||e.to===key;
     e.group.classList.toggle('faded',!bright);
+    e.group.classList.toggle('lit',!!key&&bright);
     if(bright){keep.add(e.from);keep.add(e.to)}
   }
   for(const [id,el] of mapState.buttons){
@@ -422,9 +441,13 @@ function unlockLines(){
   mapState.locked=mapState.hover='';
   highlightLines();
 }
+$('#rate-smooth').onclick=()=>{smoothRate=!smoothRate;try{localStorage.setItem(SMOOTH_KEY,smoothRate?'1':'0')}catch{}paintSmoothToggle();paintRate();if(samples.length)figure('#current-rate',rateText(shownRate(samples.at(-1).value),true))};
+paintSmoothToggle();
 $('#unlock-line').onclick=unlockLines;
+write($('#map-toggle'),mapState.matrix?'线路':'矩阵');
 $('#map-toggle').onclick=()=>{
   mapState.matrix=!mapState.matrix;
+  try{localStorage.setItem(MAP_VIEW_KEY,mapState.matrix?'matrix':'lines')}catch{}
   write($('#map-toggle'),mapState.matrix?'线路':'矩阵');
   renderRouteMap(state.dashboard.machines||[]);
 };
@@ -472,6 +495,7 @@ function untangle(routes,stations){
   }
   return best;
 }
+const DENSE_LINKS=24;
 function buildLinks(allRoutes,allStations){
   const {L:routes,R:stations}=untangle(allRoutes,allStations);
   mapHost.innerHTML='<div class="topology"><div class="lane"></div><div class="wire-box"><svg class="wires" aria-hidden="true"></svg></div><div class="lane"></div></div>';
@@ -494,6 +518,8 @@ function buildLinks(allRoutes,allStations){
       svg.append(group);
     });
   }
+  // With many links the idle ones fade away so the links carrying playback stand out.
+  svg.classList.toggle('dense',mapState.edges.length>=DENSE_LINKS);
   layoutLinks();
 }
 const LINK_HOLD_MS=12_000;
@@ -526,6 +552,7 @@ function updateLinks(routes,stations,info){
     if(n&&(v>0||Number(n.active)>0))e.busyAt=now;
     const busy=!!n&&now-(e.busyAt||0)<LINK_HOLD_MS;
     e.group.classList.toggle('busy',busy);
+    e.group.classList.toggle('idle',!busy&&ok&&!off);
     e.path.style.strokeWidth=off||!ok?'1.5':busy?Math.min(4,2.4+v/25).toFixed(2):'1.5';
     e.path.style.opacity=off||!ok||busy?'.95':'.4';
   }
@@ -881,7 +908,7 @@ $('#copy-diagnostic').onclick=async()=>{try{await navigator.clipboard.writeText(
 
 // Audit events keep their stable English codes on the server; the panel names them in Chinese and groups
 // them so the list can be filtered by kind and searched (all client-side over the last 100 events).
-const AUDIT_NAMES={'login.success':'登录成功','login.failed':'登录失败','login.denied':'登录被拒绝','logout':'退出登录','setup.denied':'初始化被拒绝','admin.initialized':'创建管理员','account.password_changed':'修改密码','account.password_denied':'修改密码被拒绝','account.totp_enabled':'开启两步验证','account.totp_disabled':'关闭两步验证','account.totp_failed':'两步验证失败','account.icon_updated':'更换面板图标','account.icon_reset':'恢复默认图标','route.created':'新增节点','route.updated':'修改节点','route.deleted':'删除节点','route.access_mode_changed':'切换连接密码模式','route.key_rotated':'更换连接密码','route.credentials_viewed':'查看节点凭据','route.channel_added':'添加分发通道','route.channel_removed':'删除分发通道','route.diagnosed':'执行诊断','route.reminder_completed':'完成到期提醒','routes.imported':'批量导入节点','agent.enrollment_created':'生成机器安装指令','agent.enrolled':'代理机器注册','agent.updated':'修改代理机器','agent.deleted':'删除代理机器','agent.local_domain_requested':'切换本机代理域名','deployment.certificate_email_updated':'更新证书邮箱','notifications.updated':'更新通知设置','notifications.tested':'发送测试通知','store.schema_migrated':'数据结构升级'};
+const AUDIT_NAMES={'agent.update.requested':'下发代理更新','login.success':'登录成功','login.failed':'登录失败','login.denied':'登录被拒绝','logout':'退出登录','setup.denied':'初始化被拒绝','admin.initialized':'创建管理员','account.password_changed':'修改密码','account.password_denied':'修改密码被拒绝','account.totp_enabled':'开启两步验证','account.totp_disabled':'关闭两步验证','account.totp_failed':'两步验证失败','account.icon_updated':'更换面板图标','account.icon_reset':'恢复默认图标','route.created':'新增节点','route.updated':'修改节点','route.deleted':'删除节点','route.access_mode_changed':'切换连接密码模式','route.key_rotated':'更换连接密码','route.credentials_viewed':'查看节点凭据','route.channel_added':'添加分发通道','route.channel_removed':'删除分发通道','route.diagnosed':'执行诊断','route.reminder_completed':'完成到期提醒','routes.imported':'批量导入节点','agent.enrollment_created':'生成机器安装指令','agent.enrolled':'代理机器注册','agent.updated':'修改代理机器','agent.deleted':'删除代理机器','agent.local_domain_requested':'切换本机代理域名','deployment.certificate_email_updated':'更新证书邮箱','notifications.updated':'更新通知设置','notifications.tested':'发送测试通知','store.schema_migrated':'数据结构升级'};
 const AUDIT_KINDS=[['all','全部'],['login','登录'],['node','节点'],['agent','机器'],['system','系统']];
 function auditKind(action){const a=String(action||'');return /^(login|logout|setup)/.test(a)||a.startsWith('account.totp')||a.startsWith('account.password')?'login':/^routes?\./.test(a)?'node':a.startsWith('agent.')?'agent':'system'}
 function auditName(action){const a=String(action||'');if(AUDIT_NAMES[a])return AUDIT_NAMES[a];const m=/^agent\.config_(.+)$/.exec(a);if(m)return({applied:'机器应用配置',failed:'机器配置失败',rejected:'机器拒绝配置'})[m[1]]||'机器配置回执';return a}
@@ -904,8 +931,9 @@ async function persistAgentOrder(){
   try{for(const {agent,order} of updates){await call(`/agents/${agent.id}`,{method:'PATCH',body:JSON.stringify({sortOrder:order})});agent.sortOrder=order}toast('排序已保存')}
   catch(error){toast(error.message,true);await loadAgents()}
 }
+let updateWatchTimer=null,updateWatchUntil=0;
 async function loadAgents(){
-  const d=await call('/agents');state.agents=d.agents||[];state.panelVersion=d.panelVersion||"";state.panelBuild=d.panelBuild||"";
+  const d=await call('/agents');state.agents=d.agents||[];state.panelVersion=d.panelVersion||"";state.panelBuild=d.panelBuild||"";if(!updateWatchTimer&&state.agents.some(a=>a.updatePending||['pending','applying'].includes(a.updateStatus?.state)))watchAgentUpdates();
   renderAgents();
 }
 let dragAgentId=null;
@@ -937,6 +965,22 @@ function bindAgentDrag(card,agent){
 }
 // One line of process health per machine, from its heartbeat; counters run since that proxy started.
 // Four readings from the machine's heartbeat; the full counter set stays one hover away.
+// Outdated machines get an 更新 button once their host has the update unit (installed by any update
+// from now on); older ones still show the command. A running update shows the host's progress.
+function updateNotice(a,local,current){
+  if(local)return'';
+  const u=a.updateStatus,working=a.updatePending||u&&['pending','applying'].includes(u.state),failed=u?.state==='failed'&&!current;
+  if(working)return`<div class="node-test show"><span class="warn">●</span>&nbsp;正在更新：${escapeHtml(u?.message||'等待机器领取更新')}</div>`;
+  if(!a.agentVersion||!state.panelVersion||current)return'';
+  const why=a.agentVersion!==state.panelVersion?`代理程序 ${escapeHtml(a.agentVersion)} 落后于面板 ${escapeHtml(state.panelVersion)}`:'面板已更新，这台机器的代理程序还是旧代码';
+  if(a.canRemoteUpdate&&a.status!=='offline')return`<div class="node-test show update-row"><span class="${failed?'bad':'warn'}">●</span>&nbsp;<span>${failed?'上次更新失败：'+escapeHtml(u.message):why}</span><button class="btn update-agent" type="button">${failed?'重试更新':'更新'}</button></div>`;
+  return`<div class="node-test show"><span class="warn">●</span>&nbsp;${why}，在该机器执行 <code>sudo aegis-relay-agent update</code></div>`;
+}
+function watchAgentUpdates(){
+  clearTimeout(updateWatchTimer);updateWatchUntil=Math.max(updateWatchUntil,Date.now()+20*60_000);
+  const tick=async()=>{try{await loadAgents()}catch{}const busy=state.agents.some(a=>a.updatePending||['pending','applying'].includes(a.updateStatus?.state));if(busy&&Date.now()<updateWatchUntil)updateWatchTimer=setTimeout(tick,4000);else updateWatchTimer=null};
+  updateWatchTimer=setTimeout(tick,4000);
+}
 function agentStats(a){
   const r=a.telemetry?.relay,t=a.telemetry,live=a.status==='online'&&!!r;
   const heapHigh=r&&r.heapLimitMB&&r.heapUsedMB/r.heapLimitMB>.8,loopHigh=r&&r.loopP99Ms>100,queued=r&&r.media?.queued>0;
@@ -960,7 +1004,7 @@ function renderAgents(){
   const labels={online:'在线',stale:'连接延迟',offline:'失联',revoked:'已撤销'};
   // Re-rendering after a save or a sync poll keeps whichever sections the admin had open.
   const opened=new Set($$('#agent-grid details[open]').map(d=>d.closest('.agent-card')?.dataset.id+'|'+d.className));
-  $('#agent-grid').innerHTML=state.agents.map(a=>{const change=a.domainChange,working=change&&['pending','applying'].includes(change.state),failed=change?.state==='failed',local=a.transport==='loopback',isIp=a.proxyMode==='ip',inputDomain=working||failed?(change.mode==='ip'?'':change.desiredDomain):(isIp?'':a.domain),targetLabel=change?(change.mode==='ip'?'IP 反代':change.desiredDomain||''):'',status=change?`<div class="node-test show"><span class="${failed?'bad':working?'warn':'good'}">●</span>&nbsp;${escapeHtml(change.message||'')}${targetLabel&&targetLabel!==a.domain?` · 目标 ${escapeHtml(targetLabel)}`:''}</div>`:'';const probeVer=local?state.panelVersion:(a.agentVersion||''),probeBuild=local?state.panelBuild:(a.agentBuild||''),probeCurrent=local||(!!state.panelVersion&&probeVer===state.panelVersion&&(!state.panelBuild||probeBuild===state.panelBuild));const sync=working?(change.mode==='ip'?'正在切换 IP 反代':'正在配置域名'):!a.inSync?'等待同步':a.applyState!=='active'?'等待配置':'';const where=isIp?('IP 反代'+(a.domain?' · '+a.domain:'')):(a.domain||'尚未设置域名');return`<article class="node-card agent-card" data-id="${escapeHtml(a.id)}" data-status="${escapeHtml(a.status)}"><div class="node-card-head"><span class="drag-handle" title="拖动调整机器顺序" draggable="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><h3><label class="agent-name-wrap" title="直接修改名称，在设置里点「保存」后生效"><input class="agent-name" value="${escapeHtml(a.name||'')}" maxlength="80" aria-label="机器名称"><svg class="edit-hint" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></label></h3><span class="agent-state${a.status==='online'&&!sync?'':' warn'}" title="${a.lastSeen?'最近回执 '+fmtDateTime(a.lastSeen):'尚未连接'}">${labels[a.status]||'失联'}${sync?' · '+sync:''}</span><span class="agent-ver${!local&&probeVer&&!probeCurrent?' up':''}" title="${probeBuild?'代码指纹 '+escapeHtml(probeBuild):'未上报代码指纹'}">${local?'面板本机':probeVer?`v${escapeHtml(probeVer)} ${probeCurrent?'最新':'可更新'}`:'版本未知'}</span></div><span class="agent-where">${escapeHtml(where)}</span>${agentStats(a)}${agentNodes(a)}${inflightList(a.telemetry?.inflight)}<details class="agent-settings"><summary>设置</summary><div class="agent-editor"><label>代理域名<div class="agent-domain-row"><input class="agent-domain" value="${escapeHtml(inputDomain||'')}" placeholder="${local?'emby.example.com':'留空＝用本机 IP 反代'}" ${working?'disabled':''}><button type="button" class="btn ghost switch-domain" ${working?'disabled':''}>切换代理域名</button></div><small>${local?'自动配置 Nginx 与证书，须与面板域名不同；只做管理可留空。':'填域名走 HTTPS，留空用本机 IP 走 HTTP。'}</small></label><label>机器总带宽 Mbps<input class="agent-bandwidth" type="number" min="0" max="100000" value="${a.bandwidthMbps||''}" placeholder="0 = 不限"><small>所有节点共用的出口上限，建议填实际带宽的九成。</small></label><details class="agent-routes"><summary>部署节点<span class="routes-count">已选 ${a.routeIds.length} / ${state.routes.length}</span></summary>${state.routes.length?`<div class="route-tools"><button type="button" class="route-bulk route-all">全选</button><button type="button" class="route-bulk route-none">全不选</button>${state.routes.length>8?'<input class="agent-route-search" placeholder="搜索节点">':''}</div>`:''}<div class="agent-route-list">${state.routes.map(r=>`<label class="${a.routeIds.includes(r.id)?'checked':''}" data-search="${escapeHtml((r.name+' '+r.alias).toLowerCase())}"><input type="checkbox" data-route-id="${r.id}" ${a.routeIds.includes(r.id)?'checked':''}><span><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/</small></span></label>`).join('')||'<small>请先创建 Emby 节点</small>'}</div></details><div class="node-actions"><button class="btn primary save-agent">保存名称、带宽与节点</button>${a.canDelete?'<button class="btn ghost danger delete-agent">从面板删除</button>':''}</div></div></details>${status||a.error?status||`<div class="node-test show"><span class="bad">●</span>&nbsp;${escapeHtml(a.error)}</div>`:''}${!local&&a.agentVersion&&state.panelVersion&&!probeCurrent?`<div class="node-test show"><span class="warn">●</span>&nbsp;${a.agentVersion!==state.panelVersion?`代理程序 ${escapeHtml(a.agentVersion)} 落后于面板 ${escapeHtml(state.panelVersion)}`:'面板已更新，这台机器的代理程序还是旧代码'}，在该机器执行 <code>sudo aegis-relay-agent update</code></div>`:''}</article>`}).join('')||'<div class="empty-state"><h3>还没有代理机器</h3><p>生成一次性安装指令，机器注册后自动出现</p><button class="btn primary open-agent">添加机器</button></div>';
+  $('#agent-grid').innerHTML=state.agents.map(a=>{const change=a.domainChange,working=change&&['pending','applying'].includes(change.state),failed=change?.state==='failed',local=a.transport==='loopback',isIp=a.proxyMode==='ip',inputDomain=working||failed?(change.mode==='ip'?'':change.desiredDomain):(isIp?'':a.domain),targetLabel=change?(change.mode==='ip'?'IP 反代':change.desiredDomain||''):'',status=change?`<div class="node-test show"><span class="${failed?'bad':working?'warn':'good'}">●</span>&nbsp;${escapeHtml(change.message||'')}${targetLabel&&targetLabel!==a.domain?` · 目标 ${escapeHtml(targetLabel)}`:''}</div>`:'';const probeVer=local?state.panelVersion:(a.agentVersion||''),probeBuild=local?state.panelBuild:(a.agentBuild||''),probeCurrent=local||(!!state.panelVersion&&probeVer===state.panelVersion&&(!state.panelBuild||probeBuild===state.panelBuild));const sync=working?(change.mode==='ip'?'正在切换 IP 反代':'正在配置域名'):!a.inSync?'等待同步':a.applyState!=='active'?'等待配置':'';const where=isIp?('IP 反代'+(a.domain?' · '+a.domain:'')):(a.domain||'尚未设置域名');return`<article class="node-card agent-card" data-id="${escapeHtml(a.id)}" data-status="${escapeHtml(a.status)}"><div class="node-card-head"><span class="drag-handle" title="拖动调整机器顺序" draggable="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><h3><label class="agent-name-wrap" title="直接修改名称，在设置里点「保存」后生效"><input class="agent-name" value="${escapeHtml(a.name||'')}" maxlength="80" aria-label="机器名称"><svg class="edit-hint" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></label></h3><span class="agent-state${a.status==='online'&&!sync?'':' warn'}" title="${a.lastSeen?'最近回执 '+fmtDateTime(a.lastSeen):'尚未连接'}">${labels[a.status]||'失联'}${sync?' · '+sync:''}</span><span class="agent-ver${!local&&probeVer&&!probeCurrent?' up':''}" title="${probeBuild?'代码指纹 '+escapeHtml(probeBuild):'未上报代码指纹'}">${local?'面板本机':probeVer?`v${escapeHtml(probeVer)} ${probeCurrent?'最新':'可更新'}`:'版本未知'}</span></div><span class="agent-where">${escapeHtml(where)}</span>${agentStats(a)}${agentNodes(a)}${inflightList(a.telemetry?.inflight)}<details class="agent-settings"><summary>设置</summary><div class="agent-editor"><label>代理域名<div class="agent-domain-row"><input class="agent-domain" value="${escapeHtml(inputDomain||'')}" placeholder="${local?'emby.example.com':'留空＝用本机 IP 反代'}" ${working?'disabled':''}><button type="button" class="btn ghost switch-domain" ${working?'disabled':''}>切换代理域名</button></div><small>${local?'自动配置 Nginx 与证书，须与面板域名不同；只做管理可留空。':'填域名走 HTTPS，留空用本机 IP 走 HTTP。'}</small></label><label>机器总带宽 Mbps<input class="agent-bandwidth" type="number" min="0" max="100000" value="${a.bandwidthMbps||''}" placeholder="0 = 不限"><small>所有节点共用的出口上限，建议填实际带宽的九成。</small></label><details class="agent-routes"><summary>部署节点<span class="routes-count">已选 ${a.routeIds.length} / ${state.routes.length}</span></summary>${state.routes.length?`<div class="route-tools"><button type="button" class="route-bulk route-all">全选</button><button type="button" class="route-bulk route-none">全不选</button>${state.routes.length>8?'<input class="agent-route-search" placeholder="搜索节点">':''}</div>`:''}<div class="agent-route-list">${state.routes.map(r=>`<label class="${a.routeIds.includes(r.id)?'checked':''}" data-search="${escapeHtml((r.name+' '+r.alias).toLowerCase())}"><input type="checkbox" data-route-id="${r.id}" ${a.routeIds.includes(r.id)?'checked':''}><span><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/</small></span></label>`).join('')||'<small>请先创建 Emby 节点</small>'}</div></details><div class="node-actions"><button class="btn primary save-agent">保存名称、带宽与节点</button>${a.canDelete?'<button class="btn ghost danger delete-agent">从面板删除</button>':''}</div></div></details>${status||a.error?status||`<div class="node-test show"><span class="bad">●</span>&nbsp;${escapeHtml(a.error)}</div>`:''}${updateNotice(a,local,probeCurrent)}</article>`}).join('')||'<div class="empty-state"><h3>还没有代理机器</h3><p>生成一次性安装指令，机器注册后自动出现</p><button class="btn primary open-agent">添加机器</button></div>';
   $$('#agent-grid details').forEach(d=>{if(opened.has(d.closest('.agent-card')?.dataset.id+'|'+d.className))d.open=true});
   $('#agent-grid').querySelectorAll('.agent-card').forEach(card=>{const agent=state.agents.find(item=>item.id===card.dataset.id);const search=card.querySelector('.agent-route-search');if(search)search.oninput=()=>{const q=search.value.trim().toLowerCase();card.querySelectorAll('.agent-route-list label').forEach(l=>{l.style.display=!q||(l.dataset.search||'').includes(q)?'':'none'})};const counter=card.querySelector('.routes-count'),syncRoutes=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.closest('label').classList.toggle('checked',b.checked));if(counter)counter.textContent=`已选 ${card.querySelectorAll('[data-route-id]:checked').length} / ${state.routes.length}`};card.querySelectorAll('[data-route-id]').forEach(box=>box.addEventListener('change',syncRoutes));const allBtn=card.querySelector('.route-all'),noneBtn=card.querySelector('.route-none');if(allBtn)allBtn.onclick=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.checked=true);syncRoutes()};if(noneBtn)noneBtn.onclick=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.checked=false);syncRoutes()};// Deploying nodes and switching the proxy domain are two unrelated operations and must stay on two
 // buttons. Sending them together made a management-only panel machine impossible to configure: its
@@ -969,6 +1013,7 @@ function renderAgents(){
 // off. This handler deliberately omits `domain` so the domain validation is never reached.
 card.querySelector('.save-agent').onclick=async()=>{try{const routeIds=[...card.querySelectorAll('[data-route-id]:checked')].map(input=>input.dataset.routeId),name=card.querySelector('.agent-name').value.trim(),bandwidthMbps=Math.max(0,Number(card.querySelector('.agent-bandwidth').value)||0);if(!name)return toast('机器名称不能为空',true);await call(`/agents/${agent.id}`,{method:'PATCH',body:JSON.stringify({name,routeIds,bandwidthMbps})});toast(agent.id==='local'?'代理机器配置已保存':'已保存，正在下发到该机器…');await refreshAll();await loadAgents();if(agent.id!=='local')watchAgentSync()}catch(e){toast(e.message,true)}};
 const switchDomain=card.querySelector('.switch-domain');if(switchDomain)switchDomain.onclick=async()=>{try{const domain=card.querySelector('.agent-domain').value.trim(),currentInput=agent.proxyMode==='ip'?'':(agent.domain||'');if(domain===currentInput)return toast('代理域名没有变化，无需切换');await call(`/agents/${agent.id}`,{method:'PATCH',body:JSON.stringify({domain})});toast(domain?'域名切换已提交，正在申请证书':'已提交：切换为 IP 反代（HTTP）');await refreshAll();await loadAgents();watchDomainSwitch()}catch(e){toast(e.message,true)}};
+const update=card.querySelector('.update-agent');if(update)update.onclick=async()=>{update.disabled=true;try{await call(`/agents/${agent.id}/update`,{method:'POST'});toast('已下发更新，机器会在下次心跳时开始');await loadAgents();watchAgentUpdates()}catch(e){update.disabled=false;toast(e.message,true)}};
 bindAgentDrag(card,agent);const remove=card.querySelector('.delete-agent');if(remove)remove.onclick=async()=>{if(!await confirmAction(`确认从面板删除“${agent.name}”？请先在对应机器执行卸载。`))return;try{await call(`/agents/${agent.id}`,{method:'DELETE'});toast('代理机器已从面板删除');await loadAgents()}catch(e){toast(e.message,true)}}});
   $$('.open-agent').forEach(button=>button.onclick=openAgentModal);
 }
@@ -1175,6 +1220,11 @@ $('#icon-grid').onclick=async e=>{const b=e.target.closest('button[data-i]');if(
 let iconSearchTimer;$('#icon-search').oninput=()=>{clearTimeout(iconSearchTimer);iconSearchTimer=setTimeout(renderIconGrid,250)};
 $('#icon-lib').onchange=()=>loadIconLibrary(value('#icon-lib'));
 $('#pick-icon').onclick=openIconPicker;
+async function useCustomIcon(payload){const d=await call('/node-icons',{method:'POST',body:JSON.stringify(payload)});state.drawerIcon=d.icon;paintDrawerIcon();$('#icon-modal').classList.add('hidden');toast('图标已选好，保存节点后生效')}
+$('#use-icon-url').onclick=async()=>{const url=value('#icon-image-url').trim();if(!url)return toast('请填写图片链接',true);const b=$('#use-icon-url');b.disabled=true;try{await useCustomIcon({url});setValue('#icon-image-url','')}catch(e){toast(e.message,true)}finally{b.disabled=false}};
+$('#upload-node-icon').onclick=()=>$('#node-icon-file').click();
+$('#node-icon-file').onchange=()=>{const input=$('#node-icon-file'),file=input.files[0];input.value='';if(!file)return;if(file.size>512*1024)return toast('图标不能超过 512KB',true);
+  const reader=new FileReader();reader.onload=async()=>{try{await useCustomIcon({data:String(reader.result)})}catch(e){toast(e.message,true)}};reader.onerror=()=>toast('读取图片失败',true);reader.readAsDataURL(file)};
 $('#clear-icon').onclick=()=>{state.drawerIcon='';paintDrawerIcon()};
 $('#close-icon-modal').onclick=()=>$('#icon-modal').classList.add('hidden');
 $('#icon-modal').onclick=e=>{if(e.target.id==='icon-modal')$('#icon-modal').classList.add('hidden')};
@@ -1217,7 +1267,7 @@ function applyLive(live){
   const machines=data.machines||[],available=!machines.length||machines.some(m=>healthy(m)&&m.telemetry);
   if(available)recordRate(live.total);
   if(state.page==='dashboard'){
-    figure('#current-rate',available?rateText(live.total,true):'—');
+    figure('#current-rate',available?rateText(shownRate(live.total),true):'—');
     figure('#m-active',available?(live.active||0)+' 条':'—');
     write($('#m-running'),connectionNote(live.active||0,live.idle||0,live.waiting||0));
     renderMachines(machines,data);
