@@ -129,7 +129,7 @@ function ongoingDomainChange(change,liveEndpoint){
   if(change.state==='active'&&(!change.currentDomain||change.currentDomain===liveEndpoint))return null;
   return change;
 }
-function agentView(agent){const view=publicAgent(agent,store.data,agent.id===LOCAL_AGENT_ID?localAgent.status():null);return agent.id===LOCAL_AGENT_ID?{...view,telemetry:view.telemetry?{...view.telemetry,relay:localRelay()}:{relay:localRelay()},domain:configuredLocalDomain||view.domain||'',domainChange:ongoingDomainChange(localDomainStatus(),configuredLocalDomain||view.domain||''),automaticDomainSwitch:true}:{...view,domainChange:ongoingDomainChange(agent.domainStatus||null,agent.domain||''),automaticDomainSwitch:true}}
+function agentView(agent){const view=publicAgent(agent,store.data,agent.id===LOCAL_AGENT_ID?localAgent.status():null);return agent.id===LOCAL_AGENT_ID?{...view,telemetry:view.telemetry?{...view.telemetry,relay:localRelay(),inflight:metrics.inflightList()}:{relay:localRelay(),inflight:metrics.inflightList()},domain:configuredLocalDomain||view.domain||'',domainChange:ongoingDomainChange(localDomainStatus(),configuredLocalDomain||view.domain||''),automaticDomainSwitch:true}:{...view,domainChange:ongoingDomainChange(agent.domainStatus||null,agent.domain||''),automaticDomainSwitch:true}}
 function clientBaseUrl(){return cfg.localProxyBaseUrl||cfg.publicBaseUrl}
 // A node deployed to a remote agent is distributed on that agent's own domain/IP, not the panel's, so
 // its shown client address must reflect that entry (falling back to the panel when served locally).
@@ -177,26 +177,34 @@ const slimTelemetry=t=>t&&Array.isArray(t.nodes)?{...t,nodes:withoutViewers(t.no
 function dashboardSnapshot(){
   const {localSnapshot,machines:full}=machineTelemetryList();
   const combined=aggregateTelemetry(full.map(machine=>machine.telemetry));
-  const nodes=withoutViewers(dashboardNodes(store.data.routes,localSnapshot.nodes,full,r=>nodeChannels(full,r,false)));
-  const machines=full.map(m=>({...m,telemetry:slimTelemetry(m.telemetry)}));
+  const agents=new Map(store.data.agents.map(a=>[a.id,a]));
+  const machines=full.map(m=>withLive({...m,telemetry:slimTelemetry(m.telemetry)},m.id===LOCAL_AGENT_ID?null:agents.get(m.id)));
+  const nodes=withoutViewers(dashboardNodes(store.data.routes,localSnapshot.nodes,machines,r=>nodeChannels(full,r,false)));
   rateHistory.record(liveRate(machines,combined.perf?.currentMbps));
   return {...localSnapshot,rateHistory:rateHistory.list(),nodes,totalRequests:combined.totalRequests,totalBytes:combined.totalBytes,monthBytes:combined.monthBytes,playbackRequests:combined.playbackRequests,errors:combined.errors,active:combined.active,daily:combined.daily,perf:combined.perf,machines,onlineMachines:machines.filter(machine=>machine.status==='online'&&machine.proxyHealthy).length};
 }
 // Probe-style live rate: per machine and per node, from the one-second reports (the panel's own
 // sampler, and each agent's /live push), falling back to the last check-in for older agents.
 // Only healthy machines count, the same rule as the dashboard counter.
+// Newest report wins: the one-second live push, or the check-in when that came later. Once a machine
+// stops streaming its last live report (zero) stays newer than the check-in it sent mid-play, so a
+// stopped stream never reappears from an older heartbeat.
+function newerLive(agent){const live=agent?.live;if(!live)return null;const checked=Date.parse(agent.lastTelemetryAt||'')||0;return live.at>=checked||liveFresh(agent)?live:null;}
+function withLive(machine,agent){const live=newerLive(agent);if(!live||!machine.telemetry)return machine;const rates=new Map(live.nodes.map(n=>[n.id,n]));
+  return{...machine,telemetry:{...machine.telemetry,active:live.active,idle:live.idle||0,waiting:live.waiting||0,perf:{...(machine.telemetry.perf||{}),currentMbps:live.totalMbps},
+    nodes:(machine.telemetry.nodes||[]).map(n=>rates.has(n.id)?{...n,currentMbps:rates.get(n.id).currentMbps,active:rates.get(n.id).active}:{...n,currentMbps:0})}};}
 function liveRates(){
-  const machinesOut={},nodesOut={};let total=0,active=0;
-  const add=(id,mbps,nodes,conns)=>{const own={};mbps=Number(mbps)||0;total+=mbps;conns=Number(conns)||0;active+=conns;
+  const machinesOut={},nodesOut={};let total=0,active=0,idle=0,waiting=0;
+  const add=(id,mbps,nodes,src)=>{const own={},conns=Number(src?.active)||0,quiet=Number(src?.idle)||0,busy=Number(src?.waiting)||0;mbps=Number(mbps)||0;total+=mbps;active+=conns;idle+=quiet;waiting+=busy;
     for(const n of nodes||[]){const v=Number(n.currentMbps)||0;own[n.id]=v;nodesOut[n.id]=Math.round(((nodesOut[n.id]||0)+v)*10)/10;}
-    machinesOut[id]={mbps,active:conns,nodes:own};};
+    machinesOut[id]={mbps,active:conns,idle:quiet,waiting:busy,nodes:own};};
   const localRecord=store.data.agents.find(agent=>agent.id===LOCAL_AGENT_ID)||{id:LOCAL_AGENT_ID},local=agentView(localRecord);
-  if(local.status==='online'&&local.proxyHealthy){const v=metrics.liveView();add(LOCAL_AGENT_ID,v.totalMbps,v.nodes,v.active);}
+  if(local.status==='online'&&local.proxyHealthy){const v=metrics.liveView();add(LOCAL_AGENT_ID,v.totalMbps,v.nodes,v);}
   for(const agent of store.data.agents){if(agent.id===LOCAL_AGENT_ID||remoteAgentStatus(agent)!=='online'||agent.proxyHealthy!==true)continue;
-    if(liveFresh(agent))add(agent.id,agent.live.totalMbps,agent.live.nodes,agent.live.active);
-    else add(agent.id,Number(agent.telemetry?.perf?.currentMbps)||0,agent.telemetry?.nodes,agent.telemetry?.active);}
+    const live=newerLive(agent);if(live)add(agent.id,live.totalMbps,live.nodes,live);
+    else add(agent.id,Number(agent.telemetry?.perf?.currentMbps)||0,agent.telemetry?.nodes,agent.telemetry);}
   total=Math.round(total*10)/10;rateHistory.record(total);
-  return{at:Date.now(),total,active,machines:machinesOut,nodes:nodesOut};
+  return{at:Date.now(),total,active,idle,waiting,machines:machinesOut,nodes:nodesOut};
 }
 // Every open dashboard shares one build of each update instead of rebuilding it per connection.
 const dashboardClients=new Set();

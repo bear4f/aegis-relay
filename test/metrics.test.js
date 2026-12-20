@@ -34,9 +34,10 @@ test('deleting a node drops its counters from the store and active table',()=>{
   metrics.begin(keep)(200,10,false);metrics.begin(gone)(200,10,false);
   metrics.drop('gone');
   assert.deepEqual(Object.keys(store.data.metrics.routes),['keep']);
-  metrics.begin(keep);
+  metrics.begin(keep);metrics.begin(keep,{playback:true});
   metrics.retainOnly(['keep']);
-  assert.equal(metrics.snapshot([keep]).active,1);
+  // 活动连接 counts playback streams; an API request still being answered is counted apart
+  assert.equal(metrics.snapshot([keep]).active,1);assert.equal(metrics.snapshot([keep]).nodes[0].waiting,1);clearInterval(metrics.sampler);
   metrics.retainOnly([]);
   assert.deepEqual(Object.keys(store.data.metrics.routes),[]);
   assert.equal(metrics.active.size,0);
@@ -54,9 +55,9 @@ test('playback quality: TTFB percentiles, live rate, sustained peak and per-stre
   let node=metrics.snapshot([route]).nodes[0];
   assert.equal(node.ttfbSamples,1);assert.ok(node.ttfbP50>=15&&node.ttfbP50<1000,`ttfb ${node.ttfbP50}`);
   assert.equal(node.currentMbps,16.8);assert.equal(node.peakMbps,16.8);assert.ok(node.peakAt>0);
-  now+=1000;metrics.sample(1000); // idle second: the 2-second average eases down, peak stays
+  now+=1000;metrics.sample(1000); // idle second: the live rate is that second, peak stays
   node=metrics.snapshot([route]).nodes[0];
-  assert.equal(node.currentMbps,8.4);assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
+  assert.equal(node.currentMbps,0);assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
   await new Promise(r=>setTimeout(r,1010));
   done(206,0);
   node=metrics.snapshot([route]).nodes[0];
@@ -107,6 +108,39 @@ test('every sample tick is announced with a small live view, including the last 
   assert.equal(seen.length,3);assert.equal(seen.at(-1).active,1);assert.equal(seen.at(-1).nodes[0].id,'lv');assert.ok(seen.at(-1).totalMbps>0);
   done(206,0);metrics.sample(1000);metrics.sample(1000);
   assert.equal(seen.at(-1).totalMbps,0);assert.equal(seen.at(-1).active,0);
-  off();metrics.sample(1000);assert.equal(seen.length,5);
+  off();metrics.sample(1000);assert.equal(seen.length,5,'3 ticks + the stream-closed tick and the final one');
   clearInterval(metrics.sampler);
+});
+
+test('open requests are split into streaming, idle streams and other requests, with a bounded list',()=>{
+  let now=0;const store={data:{},save(){}},metrics=new Metrics(store,{clock:()=>now}),route={id:'c1',alias:'magpie'};
+  const realNow=Date.now;let wall=realNow();Date.now=()=>wall;
+  try{
+    const moving=metrics.begin(route,{playback:true}),parked=metrics.begin(route,{playback:true}),api=metrics.begin(route);
+    for(let i=0;i<12;i++){moving.addBytes(65536);wall+=1000;now+=1000;metrics.sample(1000);}
+    const node=metrics.snapshot([route]).nodes[0];
+    assert.deepEqual([node.active,node.idle,node.waiting],[2,1,1]);
+    const live=metrics.liveView();assert.deepEqual([live.active,live.idle,live.waiting],[2,1,1]);
+    const list=metrics.snapshot([route]).inflight;assert.equal(list.length,3);
+    assert.deepEqual(list.map(x=>x.kind).sort(),['request','stream','stream']);assert.ok(list.every(x=>x.node==='magpie'&&x.ageSec===12));
+    assert.ok(list.find(x=>x.bytes>0).idleSec<=1);
+    parked(499,0);api(200,10);moving(206,0);
+    assert.equal(metrics.snapshot([route]).inflight.length,0);
+  }finally{Date.now=realNow;clearInterval(metrics.sampler);}
+});
+
+test('stopping playback zeroes the live rate within about a second, while chunk-by-chunk players keep theirs',async()=>{
+  let now=0;const MiB=1024*1024,metrics=new Metrics({data:{},save(){}},{clock:()=>now}),route={id:'s',alias:'s'};let pulses=0;
+  metrics.onTick(()=>pulses++);
+  try{
+    const a=metrics.begin(route,{playback:true});
+    for(let i=0;i<3;i++){a.addBytes(2*MiB);now+=1000;metrics.sample(1000);}
+    assert.ok(metrics.liveView().totalMbps>10);
+    // a chunked player: the stream closes and the next one opens 300 ms later — no drop to zero
+    a(206,0);now+=300;const b=metrics.begin(route,{playback:true});b.addBytes(2*MiB);now+=700;metrics.sample(1000);
+    assert.ok(metrics.liveView().totalMbps>10,'chunk gap must not read as a stop');
+    // the viewer stops: the rate reads zero once the grace passes, without waiting for a tick
+    b(206,0);const before=pulses;now+=1250;await new Promise(r=>setTimeout(r,1300));
+    assert.equal(metrics.liveView().totalMbps,0);assert.equal(metrics.liveView().nodes[0].currentMbps,0);assert.ok(pulses>before,'listeners hear the stop at once');
+  }finally{clearInterval(metrics.sampler);clearTimeout(metrics.stopTimer);}
 });

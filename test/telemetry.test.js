@@ -61,3 +61,10 @@ test('dashboard lists every configured node even when the panel host serves none
   assert.equal(a.quotaBytes, 1024 ** 3); assert.equal(a.ttfbP50, 300);
   assert.equal(b.id, 'b'); assert.equal(b.requests, 0);
 });
+
+test('open-request list is bounded and carries no addresses',()=>{
+  const t=sanitizeTelemetry({nodes:[{id:'n',alias:'magpie',active:3,idle:2,waiting:1}],daily:{},inflight:[...Array(30)].map((_,i)=>({node:'magpie',kind:i?'stream':'evil',ageSec:i,idleSec:-1,bytes:100,ip:'1.2.3.4'}))});
+  assert.equal(t.inflight.length,20);assert.deepEqual(t.inflight[0],{node:'magpie',kind:'request',ageSec:0,idleSec:0,bytes:100});
+  assert.equal(JSON.stringify(t).includes('1.2.3.4'),false);
+  assert.deepEqual([t.active,t.idle,t.waiting],[3,2,1]);
+});
