@@ -201,9 +201,9 @@ function withLive(machine,agent){const live=newerLive(agent);if(!live||!machine.
     nodes:(machine.telemetry.nodes||[]).map(n=>rates.has(n.id)?{...n,currentMbps:rates.get(n.id).currentMbps,active:rates.get(n.id).active}:{...n,currentMbps:0})}};}
 function liveRates(){
   const machinesOut={},nodesOut={};let total=0,active=0,idle=0,waiting=0;
-  const add=(id,mbps,nodes,src)=>{const own={},conns=Number(src?.active)||0,quiet=Number(src?.idle)||0,busy=Number(src?.waiting)||0;mbps=Number(mbps)||0;total+=mbps;active+=conns;idle+=quiet;waiting+=busy;
-    for(const n of nodes||[]){const v=Number(n.currentMbps)||0;own[n.id]=v;nodesOut[n.id]=Math.round(((nodesOut[n.id]||0)+v)*10)/10;}
-    machinesOut[id]={mbps,active:conns,idle:quiet,waiting:busy,nodes:own};};
+  const add=(id,mbps,nodes,src)=>{const own={},links={},conns=Number(src?.active)||0,quiet=Number(src?.idle)||0,busy=Number(src?.waiting)||0;mbps=Number(mbps)||0;total+=mbps;active+=conns;idle+=quiet;waiting+=busy;
+    for(const n of nodes||[]){const v=Number(n.currentMbps)||0;own[n.id]=v;links[n.id]=Number(n.active)||0;nodesOut[n.id]=Math.round(((nodesOut[n.id]||0)+v)*10)/10;}
+    machinesOut[id]={mbps,active:conns,idle:quiet,waiting:busy,nodes:own,links};};
   const localRecord=store.data.agents.find(agent=>agent.id===LOCAL_AGENT_ID)||{id:LOCAL_AGENT_ID},local=agentView(localRecord);
   if(local.status==='online'&&local.proxyHealthy){const v=metrics.liveView();add(LOCAL_AGENT_ID,v.totalMbps,v.nodes,v);}
   for(const agent of store.data.agents){if(agent.id===LOCAL_AGENT_ID||remoteAgentStatus(agent)!=='online'||agent.proxyHealthy!==true)continue;

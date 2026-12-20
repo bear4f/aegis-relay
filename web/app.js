@@ -496,6 +496,7 @@ function buildLinks(allRoutes,allStations){
   }
   layoutLinks();
 }
+const LINK_HOLD_MS=12_000;
 function updateLinks(routes,stations,info){
   const reports=new Map();
   for(const m of stations){
@@ -516,12 +517,17 @@ function updateLinks(routes,stations,info){
   for(const e of mapState.edges){
     const {ok,nodes}=reports.get(e.to);
     const off=mapState.buttons.get(e.from).classList.contains('off');
-    const v=off||!ok?0:nodes.get(e.from)?.currentMbps||0;
+    const n=off||!ok?null:nodes.get(e.from),v=n?.currentMbps||0,now=Date.now();
     e.group.classList.toggle('bad',!ok);
     e.group.classList.toggle('off',off);
-    // Width follows the live rate on that link; an idle link stays thin and light.
-    e.path.style.strokeWidth=off||!ok?'1.5':Math.min(4,1.8+v/20).toFixed(2);
-    e.path.style.opacity=ok&&!off&&!v?'.45':'.95';
+    // A player that has filled its buffer pauses downloading for seconds at a time, so the rate alone
+    // makes a link blink while someone is watching. A link stays lit while it has a connection and for
+    // a short hold after its last traffic; width still follows the rate.
+    if(n&&(v>0||Number(n.active)>0))e.busyAt=now;
+    const busy=!!n&&now-(e.busyAt||0)<LINK_HOLD_MS;
+    e.group.classList.toggle('busy',busy);
+    e.path.style.strokeWidth=off||!ok?'1.5':busy?Math.min(4,2.4+v/25).toFixed(2):'1.5';
+    e.path.style.opacity=off||!ok||busy?'.95':'.4';
   }
 }
 
@@ -1201,7 +1207,7 @@ function mergeLive(data){
   const live=state.live;if(!data||!live)return;
   for(const m of data.machines||[]){const r=live.machines?.[m.id];if(!r||!m.telemetry)continue;
     m.telemetry.perf={...(m.telemetry.perf||{}),currentMbps:r.mbps};if(r.active!==undefined){m.telemetry.active=r.active;m.telemetry.idle=r.idle||0;m.telemetry.waiting=r.waiting||0;}
-    for(const n of m.telemetry.nodes||[])if(n.id in (r.nodes||{}))n.currentMbps=r.nodes[n.id];}
+    for(const n of m.telemetry.nodes||[]){if(n.id in (r.nodes||{}))n.currentMbps=r.nodes[n.id];if(n.id in (r.links||{}))n.active=r.links[n.id];}}
   for(const n of data.nodes||[])n.currentMbps=live.nodes?.[n.id]||0;
 }
 function applyLive(live){
