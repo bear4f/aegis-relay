@@ -50,8 +50,8 @@ function uptime(start){if(!start)return'—';let s=Math.max(0,(Date.now()-new Da
 function recentDays(daily,count=14){const rows=[];for(let ago=count-1;ago>=0;ago--){const day=new Date();day.setUTCHours(0,0,0,0);day.setUTCDate(day.getUTCDate()-ago);const key=day.toISOString().slice(0,10);rows.push({key,label:`${day.getUTCMonth()+1}/${day.getUTCDate()}`,bytes:Number(daily?.[key]||0)})}return rows}
 function showSecret(content,{eyebrow='',title='节点连接信息',description='完整节点地址和连接密码可由管理员随时再次查看。'}={}){$('#modal-eyebrow').textContent=eyebrow;$('#modal-title').textContent=title;$('#modal-description').textContent=description;$('#secret').textContent=content;$('#modal').classList.remove('hidden')}
 
-const BRAND_MARK='<svg viewBox="0 0 32 34" aria-hidden="true"><path d="M16 2 29 7v10q-1 9-13 15Q4 26 3 17V7Z"/><path class="mark-bar" d="M9 21 16 9l7 12h-4l-3-5-3 5Z"/></svg>';
-const DEFAULT_FAVICON='data:image/svg+xml;base64,'+btoa(BRAND_MARK.replace('<svg ','<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#07956a" stroke-width="2.4" ').replace('class="mark-bar"','fill="#07956a" stroke="none"'));
+const BRAND_MARK='<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M1 35 16 5h9L10 35zM13 35l9-18 4.5 9-4.4 9z"/><path class="mark-bar" d="M22 17l4.6-9.2L40 35H30.8z"/></svg>';
+const DEFAULT_FAVICON='data:image/svg+xml;base64,'+btoa(BRAND_MARK.replace('<svg ','<svg xmlns="http://www.w3.org/2000/svg" fill="#305de9" ').replace('class="mark-bar"','opacity=".7"'));
 function applyPanelIcon(icon){
   state.panelIcon=String(icon||'');
   for(const el of document.querySelectorAll('.brand-mark,.hero-orbit b')){
@@ -64,7 +64,7 @@ function applyPanelIcon(icon){
   const iconState=$('#icon-state');if(iconState){iconState.textContent=state.panelIcon?'自定义':'默认';iconState.className=`pill ${state.panelIcon?'on':''}`}
 }
 
-async function enterApp(){$('#auth').classList.add('hidden');$('#app').classList.remove('hidden');await refreshAll();streamDashboard()}
+async function enterApp(){$('#auth').classList.add('hidden');$('#app').classList.remove('hidden');await refreshAll();streamDashboard();loadAgents().catch(()=>{})}
 async function start(){
   // The icon is public branding: fetch it before login so the auth page and favicon match the panel.
   applyPanelIcon('');call('/branding').then(d=>applyPanelIcon(d.icon||'')).catch(()=>{});
@@ -138,13 +138,16 @@ function recordRate(value){
   // Keep the inspected time and trace fixed, while the live counter keeps updating.
   if(selected===null&&state.page==='dashboard')paintRate();
 }
+// The chart's top is a round number whose thirds are round too, so the grid labels read 0/150/300/450.
+function niceTop(peak){const step=Math.max(1,peak)/3,mag=10**Math.floor(Math.log10(step)),nice=[1,1.5,2,2.5,3,4,5,6,8,10].find(v=>v*mag>=step)*mag;return Math.max(3,nice*3)}
 function paintRate(){
   // Only a panel that just started has fewer than two points; say so instead of leaving a chart that looks unloaded.
   $('#rate-note').hidden=samples.length>=2;
   if(!samples.length)return;
-  const end=samples.at(-1).at,peak=Math.max(...samples.map(s=>s.value));
+  const end=samples.at(-1).at,peak=Math.max(...samples.map(s=>s.value)),top=niceTop(peak);
   write($('#rate-peak'),'峰值 '+rateText(peak,true));
-  plot=samples.map(s=>({...s,x:100*(1-(end-s.at)/windowMs),y:96-84*s.value/Math.max(1,peak)}));
+  $$('#rate-y span').forEach((el,i)=>write(el,top>=1000?(top*(3-i)/3000).toFixed(top%3000?1:0)+'G':String(Math.round(top*(3-i)/3))));
+  plot=samples.map(s=>({...s,x:100*(1-(end-s.at)/windowMs),y:96-84*s.value/top}));
   let line='',area='',start;
   plot.forEach(({x,y,at},i)=>{
     const move=!i||at-plot[i-1].at>30000;
@@ -213,10 +216,11 @@ new ResizeObserver(()=>{
 }).observe($('#traffic-chart'));
 function dailyChart(days){
   const chart=$('#traffic-chart'),peak=days.reduce((a,b)=>a.bytes>b.bytes?a:b);
-  const sum=days.slice(-7).reduce((s,d)=>s+d.bytes,0);
+  const sum=days.slice(-7).reduce((s,d)=>s+d.bytes,0),all=days.reduce((s,d)=>s+d.bytes,0);
   const totals=$('#traffic-insights');
-  ['今日 '+bytes(days.at(-1).bytes),'近 7 天 '+bytes(sum),'单日峰值 '+bytes(peak.bytes)+(peak.bytes?' · '+peak.label:'')].forEach((v,i)=>{
-    write(totals.children[i]||totals.appendChild(document.createElement('span')),v);
+  [bytes(all),'近 7 天 '+bytes(sum),'单日峰值 '+bytes(peak.bytes)+(peak.bytes?'（'+peak.label+'）':'')].forEach((v,i)=>{
+    const el=totals.children[i]||totals.appendChild(document.createElement('span'));
+    if(i)write(el,v);else figure(el,v);
   });
   if(!chart.children.length){
     chart.innerHTML='<i><em></em></i>'.repeat(3)+days.map(()=>'<button class="traffic-day"><span class="traffic-track"></span><small></small><span class="tooltip"></span></button>').join('');
@@ -226,7 +230,7 @@ function dailyChart(days){
   }
   const scale=10**Math.floor(Math.log10(peak.bytes||1));
   const upper=Math.max(2,scale*[1,1.2,1.5,2,2.5,3,4,5,6,8,10].find(v=>scale*v>=peak.bytes));
-  chart.querySelectorAll('em').forEach((tick,i)=>write(tick,i===2?'0':bytes(Math.round(upper/(i+1)))));
+  chart.querySelectorAll('em').forEach((tick,i)=>write(tick,i===2?'0':bytes(Math.round(upper/(i+1))).replace(/\s|B$/g,'')));
   chart.querySelectorAll('button').forEach((bar,i)=>{
     const d=days[i],label=d.key+' · '+bytes(d.bytes);
     bar.querySelector('.traffic-track').style.height=100*d.bytes/upper+'%';
@@ -259,14 +263,15 @@ function renderDashboard(data){
   const available=!machines.length||current.length>0;
   write($('#m-running'),connectionNote(active,idle,waiting));
   write($('#m-nodes'),state.routes.length);
-  write($('#m-active'),available?active:'—');
+  figure('#m-active',available?active+' 条':'—');
   write($('#m-requests'),Number(data.totalRequests||0).toLocaleString());
   write($('#m-playback'),Number(data.playbackRequests||0).toLocaleString());
   write($('#m-month-traffic'),'本月 '+bytes(data.monthBytes));
   write($('#m-agent-state'),!machines.length?'暂无代理机器':online===machines.length?'全部正常':(machines.length-online)+' 台需关注');
   $('#m-agent-state').classList.toggle('attention',machines.length>online);
   $('#m-agents').closest('.kpi').classList.toggle('alert',machines.length>online);
-  write($('#m-p90'),q.ttfbSamples?'P90 '+msText(q.ttfbP90):'暂无播放');
+  write($('#m-p90'),q.ttfbSamples?'中位数 '+msText(q.ttfbP50)+'，P90 '+msText(q.ttfbP90):'暂无播放');
+  write($('#machine-count'),machines.length||'');
   write($('#peak-time'),q.peakAt?fmtTime(q.peakAt):'—');
   write($('#avg-samples'),q.avgSamples?'近 '+q.avgSamples+' 个播放流':'暂无完整播放流');
   write($('#ttfb-samples'),q.ttfbSamples?'近 '+q.ttfbSamples+' 次起播':'暂无播放');
@@ -290,51 +295,45 @@ function renderDashboard(data){
 // below, so an unreachable box no longer leaves a card of empty space on the dashboard.
 const machineDown=m=>!['online','stale'].includes(m.status);
 function agoText(v){const d=toDate(v);if(!d)return'';const min=Math.max(0,Math.round((Date.now()-d)/60000));return min<1?'刚刚':min<60?min+' 分钟前':min<2880?Math.round(min/60)+' 小时前':Math.round(min/1440)+' 天前'}
+// One row per machine, problems first. Healthy and lagging machines show live numbers; offline and
+// revoked ones keep a single explanatory row so an unreachable box never looks like an idle one.
+function versionState(m){
+  if(m.transport==='loopback')return{text:'面板本机',up:false};
+  if(!m.agentVersion)return{text:'—',up:false};
+  const current=!!state.panelVersion&&m.agentVersion===state.panelVersion&&(!state.panelBuild||!m.agentBuild||m.agentBuild===state.panelBuild);
+  return{text:state.panelVersion?(current?'最新':'可更新'):'v'+m.agentVersion,up:!!state.panelVersion&&!current};
+}
 function renderMachines(machines,data){
   const host=$('#dashboard-machines');
-  if(!machines.length){host.dataset.sig='';host.innerHTML='<div class="empty-state"><p>还没有代理机器。添加一台后，这里会显示它的流量与健康状态。</p><button class="btn" data-jump="agents">添加机器</button></div>';host.querySelector('[data-jump]').onclick=()=>switchPage('agents');return}
-  const up=machines.filter(m=>!machineDown(m)),down=machines.filter(machineDown),sig=up.map(m=>m.id).join()+'|'+down.map(m=>m.id).join();
-  const labels=['累计流量','本月流量','请求 / 播放','启播 P50','今日峰值','平均速率'];
+  if(!machines.length){host.dataset.sig='';host.innerHTML='<div class="empty-state"><p>还没有代理机器</p><button class="btn" data-jump="agents">添加机器</button></div>';host.querySelector('[data-jump]').onclick=()=>switchPage('agents');return}
+  const rank=m=>machineDown(m)?0:healthy(m)?2:1,rate=m=>healthy(m)&&m.telemetry?Number(m.telemetry.perf?.currentMbps)||0:0;
+  const ordered=machines.slice().sort((a,b)=>rank(a)-rank(b)||rate(b)-rate(a)),up=ordered.filter(m=>!machineDown(m)),down=ordered.filter(machineDown);
+  const sig=ordered.map(m=>m.id+(machineDown(m)?'!':'')).join();
   if(host.dataset.sig!==sig){
     host.dataset.sig=sig;
-    host.innerHTML=up.map(()=>`<div class="machine-tile">
-      <div class="machine-title"><div><strong></strong><small></small></div><div class="tag-row"><span></span><span></span></div></div>
-      <div class="machine-main"><div><small>实时速率</small><strong></strong></div><div><small>活动连接</small><strong></strong></div></div>
-      <div class="machine-stats">${labels.map(l=>'<div><small>'+l+'</small><strong></strong></div>').join('')}</div>
-      <div class="machine-share"><i></i></div><small class="machine-report"></small></div>`).join('')+down.map(()=>`<div class="machine-row"><i class="machine-dot"></i><strong></strong><small></small><span class="pill warn"></span><button type="button" class="link-btn">排查</button></div>`).join('');
+    const share='<div class="share">'+'<i></i>'.repeat(12)+'</div>';
+    host.innerHTML=`<table class="fleet"><thead><tr><th>机器</th><th class="dom">域名</th><th class="r">速率 Mbps</th><th class="r">连接</th><th class="r mon">本月</th><th class="shr">本月占比</th><th class="ver">版本</th></tr></thead><tbody>${down.map(()=>`<tr class="machine-row"><td><div class="who"><i class="dot bad"></i><strong></strong><small></small></div></td><td class="dom"><code></code></td><td class="r num">—</td><td class="r num conn">—</td><td class="r num mon"></td><td class="shr"><button type="button" class="link-btn">排查</button></td><td class="ver"></td></tr>`).join('')}${up.map(()=>`<tr class="machine-tile"><td><div class="who"><i class="dot"></i><strong></strong><small></small></div></td><td class="dom"><code></code></td><td class="r num"></td><td class="r num conn"></td><td class="r num mon"></td><td class="shr">${share}</td><td class="ver"></td></tr>`).join('')}</tbody></table>`;
     host.querySelectorAll('.machine-row .link-btn').forEach(b=>b.onclick=()=>switchPage('agents'));
   }
-  const tiles=host.querySelectorAll('.machine-tile'),rows=host.querySelectorAll('.machine-row');
-  up.forEach((machine,i)=>{
-    const el=tiles[i],t=machine.telemetry,ok=healthy(machine);
-    const share=data.totalBytes&&t?Math.min(100,t.totalBytes/data.totalBytes*100):0;
-    el.dataset.status=machine.status;
-    el.dataset.tone=ok?'ok':'warn';
-    write(el.querySelector('strong'),machine.name);
-    write(el.querySelector('small'),machine.domain||machine.transport||'尚未设置域名');
-    const [status,sync]=el.querySelectorAll('.tag-row span');
-    status.className='pill '+(ok?'on':'warn');
-    sync.className='pill '+(machine.inSync?'info':'warn');
-    write(status,machineState(machine));
-    write(sync,machine.inSync?'已同步':'待同步');
-    const main=el.querySelectorAll('.machine-main strong');
-    figure(main[0],t&&ok?rateText(t.perf?.currentMbps,true):'—');
-    write(main[1],t&&ok?String(t.active||0):'—');
-    el.querySelector('.machine-stats').hidden=!t;
-    if(t){
-      const values=[bytes(t.totalBytes),bytes(t.monthBytes),t.totalRequests.toLocaleString()+' / '+t.playbackRequests.toLocaleString(),msText(t.perf?.ttfbP50),rateText(t.perf?.peakMbps),rateText(t.perf?.avgMbps)];
-      el.querySelectorAll('.machine-stats strong').forEach((v,k)=>write(v,values[k]));
-    }
-    el.querySelector('.machine-share i').style.width=share+'%';
-    write(el.querySelector('.machine-report'),t?'占全网流量 '+share.toFixed(1)+'% · 最近上报 '+fmtDateTime(machine.lastTelemetryAt):'等待该 Agent 升级后上报流量');
-  });
-  down.forEach((machine,i)=>{
-    const el=rows[i],seen=machine.lastSeen||machine.lastTelemetryAt,ago=agoText(seen);
-    el.dataset.status=machine.status;
-    write(el.querySelector('strong'),machine.name);
-    write(el.querySelector('small'),machine.domain||machine.transport||'');
-    write(el.querySelector('.pill'),machineState(machine)+(ago?' · '+ago:''));
-    el.title=seen?'最近连接 '+fmtDateTime(seen):'';
+  const rows=host.querySelectorAll('tbody tr'),month=machines.reduce((s,m)=>s+(m.telemetry?.monthBytes||0),0);
+  ordered.forEach((m,i)=>{
+    const el=rows[i],t=m.telemetry,ok=healthy(m),cells=el.cells,v=versionState(m);
+    el.dataset.status=m.status;
+    if(!machineDown(m))el.dataset.tone=ok?'ok':'warn';
+    write(el.querySelector('strong'),m.name);
+    el.querySelector('.dot').className='dot'+(machineDown(m)?' bad':ok?'':' warn');
+    const seen=m.lastSeen||m.lastTelemetryAt,ago=agoText(seen);
+    write(el.querySelector('small'),ok?'':machineState(m)+(machineDown(m)&&ago?' · '+ago:''));
+    write(cells[1].firstElementChild,m.domain||(m.proxyMode==='ip'?'IP 反代':'—'));
+    write(cells[4],t?bytes(t.monthBytes):'—');
+    write(cells[6],v.text);cells[6].classList.toggle('up',v.up);
+    if(machineDown(m)){el.title=seen?'最近连接 '+fmtDateTime(seen):'';return}
+    write(cells[2],t&&ok?(Number(t.perf?.currentMbps)||0).toFixed(1):'—');
+    const conns=t&&ok?Number(t.active)||0:0,idle=t&&ok?Number(t.idle)||0:0;
+    cells[3].innerHTML=t&&ok?`${conns} 条${idle?`<small>空闲 ${idle}</small>`:''}`:'—';
+    const ratio=month&&t?(t.monthBytes||0)/month:0,on=Math.round(ratio*12);
+    cells[5].querySelectorAll('.share i').forEach((seg,k)=>seg.classList.toggle('on',k<on));
+    cells[5].firstElementChild.title='占本月流量 '+(ratio*100).toFixed(1)+'%';
   });
 }
 
@@ -344,12 +343,15 @@ function lineStyle(route){const i=Math.max(0,state.routes.findIndex(r=>r.id===ro
 // Badge code: first four letters of the short path; when two lines share them (younopro/younoplus),
 // fall back to a mix of leading and trailing letters so every badge on screen stays distinct.
 function badgeCode(route){const clean=r=>String(r.alias||'').replace(/[^A-Za-z0-9]/g,'').toUpperCase(),a=clean(route);if(!a)return String(route.name||'?').slice(0,2);const taken=new Set(state.routes.filter(r=>r.id!==route.id).map(r=>clean(r).slice(0,4)));for(const c of [a.slice(0,4),a.slice(0,3)+a.slice(-1),a.slice(0,2)+a.slice(-2),a.slice(0,1)+a.slice(-3)])if(!taken.has(c))return c;return a.slice(0,4)}
-function lineBadge(route){const code=badgeCode(route);return`<span class="line-badge${route.enabled?'':' off'}" style="${lineStyle(route)}">${escapeHtml(code)}</span>`}
+// Eight glyph shapes, paired with the eight node colours, for nodes without a picked icon.
+const GLYPHS=['<path d="M1 7q5-5 11-1t11-1v5q-5 5-11 1T1 12zm0 8q5-5 11-1t11-1v5q-5 5-11 1T1 20z"/>','<path d="M12 1c1.7 7 4 9.3 11 11-7 1.7-9.3 4-11 11C10.3 16 8 13.7 1 12 8 10.3 10.3 8 12 1Z"/>','<path d="m12 1 11 6-11 6L1 7zm-11 9 11 6 11-6v5l-11 6-11-6z"/>','<path fill-rule="evenodd" d="M12 1 22 7v10l-10 6-10-6V7Zm0 5-5 3v6l5 3 5-3V9Z"/>','<path d="M2 20 9 4h5L7 20zm8 0 7-16h5l-7 16z"/>','<path d="M12 1a11 11 0 0 0-11 11h11zm0 22a11 11 0 0 0 11-11H12zM3 14h7v8a11 11 0 0 1-7-8zm18-4h-7V2a11 11 0 0 1 7 8z"/>','<path d="m1 20 8-16 4 8-4 8zm10 0 6-12 6 12z"/>','<path fill-rule="evenodd" d="M12 1 23 12 12 23 1 12Zm0 6-5 5 5 5 5-5Z"/>'];
+const iconUrl=name=>`${base}/node-icons/${encodeURIComponent(name)}`;
+function markInner(route,icon=route.icon){const i=Math.max(0,state.routes.findIndex(r=>r.id===route.id));return icon?`<img src="${escapeHtml(iconUrl(icon))}" alt="" loading="lazy">`:`<svg viewBox="0 0 24 24" aria-hidden="true">${GLYPHS[i%GLYPHS.length]}</svg>`}
+function lineBadge(route){return`<span class="line-badge${route.enabled===false?' off':''}" style="${lineStyle(route)}" title="${escapeHtml(badgeCode(route))}">${markInner(route)}</span>`}
 function originHost(route){try{return new URL(route.upstreams[0]).host}catch{return'源站'}}
 
 const mapHost=$('#dashboard-nodes');
 const mapState={signature:'',locked:'',hover:'',matrix:false,edges:[],stations:[],buttons:new Map()};
-const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 function routeInfo(r,machines){
   const serving=machines.filter(m=>m.routeIds?.includes(r.id));
   const live=serving.filter(healthy);
@@ -423,7 +425,7 @@ function unlockLines(){
 $('#unlock-line').onclick=unlockLines;
 $('#map-toggle').onclick=()=>{
   mapState.matrix=!mapState.matrix;
-  write($('#map-toggle'),mapState.matrix?'拓扑视图':'矩阵视图');
+  write($('#map-toggle'),mapState.matrix?'线路':'矩阵');
   renderRouteMap(state.dashboard.machines||[]);
 };
 function layoutLinks(){
@@ -437,9 +439,8 @@ function layoutLinks(){
   }
   for(const e of mapState.edges){
     const y=centers.get(e.from)+e.start,end=centers.get(e.to)+e.end;
-    const path=`M4 ${y} H${w*.13} C${w*.49} ${y} ${w*.51} ${end} ${w*.87} ${end} H${w-4}`;
+    const path=`M4 ${y} C${w*.5} ${y} ${w*.5} ${end} ${w-4} ${end}`;
     e.path.setAttribute('d',path);
-    e.motion.setAttribute('path',path);
     e.first.setAttribute('cy',y);
     e.last.setAttribute('cx',w-4);
     e.last.setAttribute('cy',end);
@@ -485,11 +486,10 @@ function buildLinks(allRoutes,allStations){
     serving.forEach((m,i)=>{
       const to='m:'+m.id,ids=routes.filter(x=>m.routeIds.includes(x.id));
       const group=document.createElementNS('http://www.w3.org/2000/svg','g');
-      group.innerHTML=`<path/><circle cx="4" r="3"/><circle r="3"/><g>
-        <circle r="6.5" opacity=".15"/><circle r="3.2" stroke="var(--surface)" stroke-width=".9"/>
-        <animateMotion repeatCount="indefinite" begin="-1.2s"/></g>`;
-      const [path,first,last,particle]=group.children;
-      mapState.edges.push({from,to,group,path,first,last,particle,motion:particle.lastElementChild,
+      group.innerHTML='<path/><circle cx="4" r="3"/><circle r="3"/>';
+      group.setAttribute('style',lineStyle(r));
+      const [path,first,last]=group.children;
+      mapState.edges.push({from,to,group,path,first,last,
         start:offset(i,serving.length),end:offset(ids.indexOf(r),ids.length)});
       svg.append(group);
     });
@@ -519,11 +519,9 @@ function updateLinks(routes,stations,info){
     const v=off||!ok?0:nodes.get(e.from)?.currentMbps||0;
     e.group.classList.toggle('bad',!ok);
     e.group.classList.toggle('off',off);
-    e.path.style.strokeWidth=off||!ok?'1.5':Math.min(3.2,1.4+v/22).toFixed(2);
-    e.path.style.opacity=ok&&!off&&!v?'.45':'.9';
-    e.particle.style.display=v&&!reduced.matches?'':'none';
-    const dur=Math.max(1.6,4.8-v/14).toFixed(2)+'s';
-    if(e.motion.getAttribute('dur')!==dur)e.motion.setAttribute('dur',dur);
+    // Width follows the live rate on that link; an idle link stays thin and light.
+    e.path.style.strokeWidth=off||!ok?'1.5':Math.min(4,1.8+v/20).toFixed(2);
+    e.path.style.opacity=ok&&!off&&!v?'.45':'.95';
   }
 }
 
@@ -647,6 +645,7 @@ document.addEventListener('keydown',e=>{
     const list=[...pop.querySelectorAll('button:not(:disabled)')],i=list.indexOf(document.activeElement);
     const j={ArrowDown:(i+1)%list.length,ArrowUp:(i+list.length-1)%list.length,Home:0,End:list.length-1}[e.key];
     if(Number.isInteger(j)){e.preventDefault();list[j].focus()}
+  }else if(e.key==='Escape'&&!document.querySelector('dialog[open]')&&!$('#icon-modal').classList.contains('hidden')){e.preventDefault();$('#icon-modal').classList.add('hidden');
   }else if(e.key==='Escape'&&!document.querySelector('dialog[open]')){
     // Close the topmost layer first: modals sit above the drawer, the drawer above the page.
     const modal=['#agent-modal','#import-modal','#modal'].find(id=>!$(id).classList.contains('hidden'));
@@ -714,7 +713,8 @@ $('#action-cancel').onclick=()=>$('#action-dialog').close();
 async function viewCredentials(route){try{const data=await call(`/routes/${route.id}/credentials`);if(!data.available){if(!await confirmAction('这个节点由旧版本创建，当时没有保存可恢复的连接密码。是否现在更换密码？更换后旧客户端地址会立即失效。'))return;const custom=await askConnectionKey();if(custom===null)return;const rotated=await call(`/routes/${route.id}/rotate-key`,{method:'POST',body:JSON.stringify({accessKey:custom})});showSecret(credentialText(route,rotated));return}showSecret(credentialText(route,data))}catch(e){toast(e.message,true)}}
 const ADDR_MASK='••••••••••••••••••';
 async function nodeUrl(r){const d=await call(`/routes/${r.id}/credentials`);if(!d.available)throw new Error('该节点由旧版本创建，未保存可恢复的地址，请先“更换密码”。');return String(d.publicBaseUrl||location.origin).replace(/\/$/,'')+d.clientPath}
-function statusPills(r){const pills=[`<span class="pill ${r.enabled?'on':'off'}">${r.enabled?'已启用':'已停用'}</span>`,`<span class="pill ${r.accessMode==='key'?'lock':'off'}">${r.accessMode==='key'?'密钥':'公开'}</span>`];if(r.clientProfile&&r.clientProfile.enabled)pills.push(`<span class="pill disguise">伪装${r.clientProfile.client?'：'+escapeHtml(r.clientProfile.client):''}</span>`);if(r.mediaDirect)pills.push('<span class="pill">视频直连</span>');if(r.streamRewrite&&r.streamRewrite.enabled)pills.push(`<span class="pill split">分离推流</span>`);const dn=state.dashboard&&state.dashboard.nodes&&state.dashboard.nodes.find(n=>n.id===r.id);if(dn&&dn.suspicious)pills.push(`<span class="pill danger" title="30 天内不同设备 ${dn.distinctDevices} 超过阈值（动态 IP 不计入）">疑似被分发</span>`);return pills.concat(r.tags.map(t=>`<span class="tag">${escapeHtml(t)}</span>`)).join('')}
+// Only what differs from the normal case gets a word: a node that is on, key-protected and plain says nothing.
+function statusPills(r){const pills=[];if(!r.enabled)pills.push('<span class="pill off">已停用</span>');if(r.accessMode!=='key')pills.push('<span class="pill warn" title="知道短路径即可访问">无连接密码</span>');if(r.clientProfile&&r.clientProfile.enabled)pills.push(`<span class="pill disguise">兼容头${r.clientProfile.client?'：'+escapeHtml(r.clientProfile.client):''}</span>`);if(r.mediaDirect)pills.push('<span class="pill info">视频直连</span>');if(r.streamRewrite&&r.streamRewrite.enabled)pills.push('<span class="pill split">分离推流</span>');const dn=state.dashboard&&state.dashboard.nodes&&state.dashboard.nodes.find(n=>n.id===r.id);if(dn&&dn.suspicious)pills.push(`<span class="pill danger" title="30 天内不同设备 ${dn.distinctDevices} 超过阈值（动态 IP 不计入）">疑似被分发</span>`);return pills.concat((r.tags||[]).map(t=>`<span class="tag">${escapeHtml(t)}</span>`)).join('')}
 const EYE_SVG='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
 function routeMatches(r,q){if(!q)return true;const hay=`${r.name} ${r.alias} ${(r.tags||[]).join(' ')}`.toLowerCase();return hay.includes(q)}
 let dragRouteId=null;
@@ -758,19 +758,20 @@ function renderRoutes(){
   const q=(($('#node-search')||{}).value||'').trim().toLowerCase();
   const visible=state.routes.filter(r=>routeMatches(r,q));
   const body=$('#node-rows'),empty=$('#node-empty'),count=$('#node-count');
-  if(count)count.innerHTML=state.routes.length?`共 <b>${state.routes.length}</b> 个节点${q?` · 匹配 <b>${visible.length}</b>`:''}`:'';
+  if(count)count.innerHTML=state.routes.length?(q?`<b>${visible.length}</b> / ${state.routes.length} 个`:`${state.routes.length} 个`):'';
   body.innerHTML=visible.map(r=>`<tr data-id="${r.id}">
     <td><div class="cell-name"><span class="drag-handle" title="${q?'搜索时无法拖动排序':'拖动调整顺序'}" ${q?'':'draggable="true"'}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><button class="star ${r.favorite?'on':''}" title="置顶">${r.favorite?'★':'☆'}</button>${lineBadge(r)}<div style="min-width:0"><button class="text-btn edit-node">${escapeHtml(r.name)}</button><span class="node-path">/${escapeHtml(r.alias)}/${r.accessMode==='key'?'••••••/':''}</span></div></div></td>
     <td><div class="cell-addr"><code class="addr-text">${ADDR_MASK}</code><button class="icon-btn addr-reveal" aria-pressed="false" aria-label="显示或隐藏完整地址" title="显示 / 隐藏完整地址">${EYE_SVG}</button></div></td>
     <td><span class="deployment-state"></span><div class="cell-pills">${statusPills(r)}</div></td>
-    <td class="cell-lines"><small class="muted">${r.upstreams.length} 上游${r.streamRewrite&&r.streamRewrite.enabled?' · 分离推流':''}${r.mediaDirect?' · 视频直连':''}<br>${r.speedLimitMbps?`${r.speedLimitMbps} Mbps`:'不限速'}${r.priority?' · 优先':''}</small></td>
+    <td class="cell-lines">${r.upstreams.length} 条上游<br><small class="muted">${r.speedLimitMbps?`限速 ${r.speedLimitMbps} Mbps`:'不限速'}${r.priority?' · 优先':''}</small></td>
     <td><div class="row-actions">
-      <button class="btn addr-copy"><svg viewBox="0 0 24 24"><path d="M9 8h11v13H9zM5 16H3V3h11v2"/></svg>复制地址</button>
+      <button class="btn addr-copy"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H5a2 2 0 0 0-2 2v10h2"/></svg>复制</button>
       <button class="btn ghost test-node">测试</button>
       <button class="icon-btn more-node" aria-label="更多节点操作" aria-expanded="false" aria-haspopup="menu" aria-controls="row-pop">•••</button>
     </div></td>
   </tr>`).join('');
-  empty.innerHTML=state.routes.length?(visible.length?'':'<article class="panel empty-state"><h3>没有匹配的节点</h3><p>试着清空搜索条件。</p></article>'):'<article class="panel empty-state"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg><h3>创建第一个 Emby 节点</h3><p>只需填写名称、短路径和上游地址。</p></article>';
+  empty.innerHTML=state.routes.length?(visible.length?'':'<div class="empty-state"><h3>没有匹配的节点</h3></div>'):'<div class="empty-state"><h3>还没有节点</h3><p>填写名称、短路径和上游地址即可创建</p><button class="btn primary add-node">新增节点</button></div>';
+  empty.querySelectorAll('.add-node').forEach(b=>b.onclick=()=>openDrawer());
   body.querySelectorAll('tr').forEach(row=>{const r=state.routes.find(x=>x.id===row.dataset.id);if(!r)return;
     bindRowDrag(row,r);row.querySelector('.test-node').onclick=()=>testConnection(r,row);
     row.querySelector('.addr-copy').onclick=async()=>{try{await navigator.clipboard.writeText(await nodeUrl(r));toast('客户端地址已复制')}catch(e){toast(e.message,true)}};
@@ -929,22 +930,33 @@ function bindAgentDrag(card,agent){
   });
 }
 // One line of process health per machine, from its heartbeat; counters run since that proxy started.
-function relayHealth(r){
-  if(!r)return'';
-  const heapHigh=r.heapLimitMB&&r.heapUsedMB/r.heapLimitMB>.8,loopHigh=r.loopP99Ms>100,queued=r.media?.queued>0;
-  const parts=[`堆内存 ${r.heapUsedMB}/${r.heapLimitMB} MB`,`常驻 ${r.rssMB} MB`,`事件循环 P99 ${r.loopP99Ms} ms`,`媒体连接 ${r.media?.active||0} 活动 · ${r.media?.free||0} 空闲${queued?` · ${r.media.queued} 排队`:''}`,`续传 ${r.resumeAttempts}`,`坏连接重试 ${r.staleRetries}`,`熔断 ${r.circuitOpens}`];
-  return`<div class="agent-health${heapHigh||loopHigh||queued?' warn':''}" title="自该机器代理进程启动以来的累计次数；堆内存接近上限、事件循环延迟高或连接排队时标黄"><small>运行状态</small><span>${parts.map(escapeHtml).join('<i></i>')}</span></div>`;
+// Four readings from the machine's heartbeat; the full counter set stays one hover away.
+function agentStats(a){
+  const r=a.telemetry?.relay,t=a.telemetry,live=a.status==='online'&&!!r;
+  const heapHigh=r&&r.heapLimitMB&&r.heapUsedMB/r.heapLimitMB>.8,loopHigh=r&&r.loopP99Ms>100,queued=r&&r.media?.queued>0;
+  const detail=r?[`堆内存 ${r.heapUsedMB}/${r.heapLimitMB} MB`,`媒体连接 ${r.media?.active||0} 活动 · ${r.media?.free||0} 空闲${queued?` · ${r.media.queued} 排队`:''}`,`续传 ${r.resumeAttempts}`,`坏连接重试 ${r.staleRetries}`,`熔断 ${r.circuitOpens}`].join('；')+'（自代理进程启动以来）':'';
+  const cell=(label,v,unit,warn)=>`<div${warn?' class="warn"':''}><small>${label}</small><strong>${v}${unit&&v!=='—'?`<span class="unit">${unit}</span>`:''}</strong></div>`;
+  return`<div class="agent-stats" title="${escapeHtml(detail)}">${cell('常驻内存',live?r.rssMB:'—','MB',heapHigh)}${cell('事件循环 P99',live?r.loopP99Ms:'—','ms',loopHigh)}${cell('媒体连接',live&&t?Number(t.active)||0:'—','条',queued)}${cell('带宽上限',a.bandwidthMbps||'不限',a.bandwidthMbps?'Mbps':'')}</div>`;
+}
+function agentNodes(a){
+  const list=state.routes.filter(r=>a.routeIds.includes(r.id));
+  return`<div class="agent-nodes"><small>节点</small>${list.map(r=>`<span>${lineBadge(r)}${escapeHtml(r.name)}</span>`).join('')||'<span class="muted">未部署</span>'}</div>`;
 }
 // The machine's open requests, longest first, so a count that will not drop can be explained.
 function inflightList(list){
-  if(!Array.isArray(list)||!list.length)return'';
+  const n=Array.isArray(list)?list.length:0;
+  if(!n)return'<details class="agent-inflight"><summary>当前请求 <b>0</b></summary><ul hidden></ul></details>';
   const dur=s=>s<60?s+' 秒':s<3600?Math.floor(s/60)+' 分 '+(s%60)+' 秒':Math.floor(s/3600)+' 小时 '+Math.floor(s%3600/60)+' 分';
-  const rows=list.map(x=>{const quiet=x.kind==='stopped'||x.idleSec>=5;return`<li${quiet?' class="quiet"':''}><code>/${escapeHtml(x.node)}/</code><span>${x.kind==='stream'?'播放流':x.kind==='stopped'?'已停止播放':'其他请求'}</span><span>已持续 ${dur(x.ageSec)}</span><span>已发 ${bytes(x.bytes)}</span><span>${quiet?'空闲 '+dur(x.idleSec):'传输中'}</span></li>`}).join('');
-  return`<details class="agent-inflight"><summary>当前打开的请求 ${list.length} 个</summary><ul>${rows}</ul></details>`;
+  const rows=list.map(x=>{const quiet=x.kind==='stopped'||x.idleSec>=5;return`<li${quiet?' class="quiet"':''}><code>/${escapeHtml(x.node)}/</code><span>${x.kind==='stream'?'播放流':x.kind==='stopped'?'已停止播放':'其他请求'}</span><span>${dur(x.ageSec)}</span><span>${bytes(x.bytes)}</span><span>${quiet?'空闲 '+dur(x.idleSec):'传输中'}</span></li>`}).join('');
+  return`<details class="agent-inflight"><summary>当前请求 <b>${n}</b></summary><ul>${rows}</ul></details>`;
 }
 function renderAgents(){
   const labels={online:'在线',stale:'连接延迟',offline:'失联',revoked:'已撤销'};
-  $('#agent-grid').innerHTML=state.agents.map(a=>{const change=a.domainChange,working=change&&['pending','applying'].includes(change.state),failed=change?.state==='failed',local=a.transport==='loopback',isIp=a.proxyMode==='ip',inputDomain=working||failed?(change.mode==='ip'?'':change.desiredDomain):(isIp?'':a.domain),targetLabel=change?(change.mode==='ip'?'IP 反代':change.desiredDomain||''):'',status=change?`<div class="node-test show"><span class="${failed?'bad':working?'warn':'good'}">●</span>&nbsp;${escapeHtml(change.message||'')}${targetLabel&&targetLabel!==a.domain?` · 目标 ${escapeHtml(targetLabel)}`:''}</div>`:'';const probeVer=local?state.panelVersion:(a.agentVersion||''),probeBuild=local?state.panelBuild:(a.agentBuild||''),probeCurrent=local||(!!state.panelVersion&&probeVer===state.panelVersion&&(!state.panelBuild||probeBuild===state.panelBuild));return`<article class="node-card agent-card" data-id="${escapeHtml(a.id)}" data-status="${escapeHtml(a.status)}"><div class="node-card-head"><span class="drag-handle" title="拖动调整机器顺序" draggable="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><div style="min-width:0;flex:1"><h3><label class="agent-name-wrap" title="直接修改名称，点「保存名称与节点」后生效"><input class="agent-name" value="${escapeHtml(a.name||'')}" maxlength="80" aria-label="机器名称"><svg class="edit-hint" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></label></h3><span class="node-path">${escapeHtml(a.transport==='loopback'?'本机环回':'安全轮询')}</span></div></div><div class="tag-row"><span class="pill ${a.status==='online'?'on':'warn'}">${labels[a.status]||'失联'}</span><span class="pill ${working||!a.inSync||a.applyState!=='active'?'warn':'info'}" title="${a.applyState==='active'?'代理运行中':'已注册，等待首次配置'}">${working?(change.mode==='ip'?'正在切换 IP 反代':'正在配置域名'):!a.inSync?'等待同步':a.applyState!=='active'?'等待配置':'配置已同步'}</span><span class="pill">${local?'面板本机':isIp?'IP 反代':'HTTPS 域名'}</span></div><div class="node-meta"><div><small>当前生效域名</small><strong>${isIp?('IP 反代'+(a.domain?' · '+escapeHtml(a.domain):'')):escapeHtml(a.domain||'尚未设置')}</strong></div><div><small>已选节点</small><strong>${a.routeIds.length} 个</strong></div><div><small>探针·反代版本</small><strong title="${probeBuild?'代码指纹 '+escapeHtml(probeBuild)+'：与面板一致才算最新':'该机器的代理程序较旧，未上报代码指纹'}">${probeVer?`v${escapeHtml(probeVer)}${probeBuild?` <span class="build-id">${escapeHtml(probeBuild.slice(0,7))}</span>`:''}${state.panelVersion?` <span style="color:var(--${probeCurrent?'green':'amber'})">· ${probeCurrent?'最新':'待升级'}</span>`:''}`:'未知'}</strong></div><div><small>最近回执</small><strong>${a.lastSeen?fmtDateTime(a.lastSeen):'尚未连接'}</strong></div></div>${relayHealth(a.telemetry?.relay)+inflightList(a.telemetry?.inflight)}<div class="agent-editor"><label>代理域名<div class="agent-domain-row"><input class="agent-domain" value="${escapeHtml(inputDomain||'')}" placeholder="${local?'emby.example.com':'留空＝用本机 IP 反代'}" ${working?'disabled':''}><button type="button" class="btn ghost switch-domain" ${working?'disabled':''}>切换代理域名</button></div><small title="${local?'只有点「切换代理域名」才会改域名：自动配置 Nginx、申请证书并停用旧代理域名，必须与面板域名不同。本机只做面板管理、不承担反代时留空即可，不用点这个按钮。':'只有点「切换代理域名」才会改域名：填写域名自动申请证书走 HTTPS；留空则以本机公网 IP 明文 HTTP 反代。'}">${local?'点「切换代理域名」才生效：自动配 Nginx 与证书，须与面板域名不同；不反代可留空。':'点「切换代理域名」才生效：填域名走 HTTPS，留空用本机 IP 走 HTTP。'}</small></label><label>机器总带宽 Mbps<input class="agent-bandwidth" type="number" min="0" max="100000" value="${a.bandwidthMbps||''}" placeholder="0 = 不限"><small title="这台机器上所有节点的播放流量共用这个上限。建议填实际出口带宽的九成左右：跑满时先按节点优先级分配，而不是所有人一起卡。点「保存名称与节点」生效。">所有节点共用的出口上限，跑满时优先节点先分；建议填实际带宽的九成。</small></label><details class="agent-routes"><summary>部署节点<span class="routes-count">已选 ${a.routeIds.length} / ${state.routes.length}</span></summary>${state.routes.length?`<div class="route-tools"><button type="button" class="route-bulk route-all">全选</button><button type="button" class="route-bulk route-none">全不选</button>${state.routes.length>8?'<input class="agent-route-search" placeholder="搜索节点">':''}</div>`:''}<div class="agent-route-list">${state.routes.map(r=>`<label class="${a.routeIds.includes(r.id)?'checked':''}" data-search="${escapeHtml((r.name+' '+r.alias).toLowerCase())}"><input type="checkbox" data-route-id="${r.id}" ${a.routeIds.includes(r.id)?'checked':''}><span><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/</small></span></label>`).join('')||'<small>请先创建 Emby 节点</small>'}</div></details><div class="node-actions"><button class="btn primary save-agent">保存名称与节点</button>${a.canDelete?'<button class="btn ghost danger delete-agent">从面板删除</button>':''}</div></div>${status||a.error?status||`<div class="node-test show"><span class="bad">●</span>&nbsp;${escapeHtml(a.error)}</div>`:''}${!local&&a.agentVersion&&state.panelVersion&&!probeCurrent?`<div class="node-test show"><span class="warn">●</span>&nbsp;${a.agentVersion!==state.panelVersion?`代理程序 ${escapeHtml(a.agentVersion)} 落后于面板 ${escapeHtml(state.panelVersion)}`:'面板已更新，这台机器的代理程序还是旧代码'}，在该机器执行：<code>sudo aegis-relay-agent update</code></div>`:''}</article>`}).join('')||'<article class="panel empty-state"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M6.7 16.8l3.8-4M17.3 16.8l-3.8-4"/></svg><h3>添加第一台代理机器</h3><p>生成一次性安装指令，机器注册后会自动出现。</p><button class="btn primary open-agent">添加机器</button></article>';
+  write($('#panel-build'),state.panelBuild?String(state.panelBuild).slice(0,7):'');
+  // Re-rendering after a save or a sync poll keeps whichever sections the admin had open.
+  const opened=new Set($$('#agent-grid details[open]').map(d=>d.closest('.agent-card')?.dataset.id+'|'+d.className));
+  $('#agent-grid').innerHTML=state.agents.map(a=>{const change=a.domainChange,working=change&&['pending','applying'].includes(change.state),failed=change?.state==='failed',local=a.transport==='loopback',isIp=a.proxyMode==='ip',inputDomain=working||failed?(change.mode==='ip'?'':change.desiredDomain):(isIp?'':a.domain),targetLabel=change?(change.mode==='ip'?'IP 反代':change.desiredDomain||''):'',status=change?`<div class="node-test show"><span class="${failed?'bad':working?'warn':'good'}">●</span>&nbsp;${escapeHtml(change.message||'')}${targetLabel&&targetLabel!==a.domain?` · 目标 ${escapeHtml(targetLabel)}`:''}</div>`:'';const probeVer=local?state.panelVersion:(a.agentVersion||''),probeBuild=local?state.panelBuild:(a.agentBuild||''),probeCurrent=local||(!!state.panelVersion&&probeVer===state.panelVersion&&(!state.panelBuild||probeBuild===state.panelBuild));const sync=working?(change.mode==='ip'?'正在切换 IP 反代':'正在配置域名'):!a.inSync?'等待同步':a.applyState!=='active'?'等待配置':'';const where=isIp?('IP 反代'+(a.domain?' · '+a.domain:'')):(a.domain||'尚未设置域名');return`<article class="node-card agent-card" data-id="${escapeHtml(a.id)}" data-status="${escapeHtml(a.status)}"><div class="node-card-head"><span class="drag-handle" title="拖动调整机器顺序" draggable="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><h3><label class="agent-name-wrap" title="直接修改名称，在设置里点「保存」后生效"><input class="agent-name" value="${escapeHtml(a.name||'')}" maxlength="80" aria-label="机器名称"><svg class="edit-hint" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></label></h3><span class="agent-state${a.status==='online'&&!sync?'':' warn'}" title="${a.lastSeen?'最近回执 '+fmtDateTime(a.lastSeen):'尚未连接'}">${labels[a.status]||'失联'}${sync?' · '+sync:''}</span><span class="agent-ver${!local&&probeVer&&!probeCurrent?' up':''}" title="${probeBuild?'代码指纹 '+escapeHtml(probeBuild):'未上报代码指纹'}">${local?'面板本机':probeVer?`v${escapeHtml(probeVer)} ${probeCurrent?'最新':'可更新'}`:'版本未知'}</span></div><span class="agent-where">${escapeHtml(where)}</span>${agentStats(a)}${agentNodes(a)}${inflightList(a.telemetry?.inflight)}<details class="agent-settings"><summary>设置</summary><div class="agent-editor"><label>代理域名<div class="agent-domain-row"><input class="agent-domain" value="${escapeHtml(inputDomain||'')}" placeholder="${local?'emby.example.com':'留空＝用本机 IP 反代'}" ${working?'disabled':''}><button type="button" class="btn ghost switch-domain" ${working?'disabled':''}>切换代理域名</button></div><small>${local?'自动配置 Nginx 与证书，须与面板域名不同；只做管理可留空。':'填域名走 HTTPS，留空用本机 IP 走 HTTP。'}</small></label><label>机器总带宽 Mbps<input class="agent-bandwidth" type="number" min="0" max="100000" value="${a.bandwidthMbps||''}" placeholder="0 = 不限"><small>所有节点共用的出口上限，建议填实际带宽的九成。</small></label><details class="agent-routes"><summary>部署节点<span class="routes-count">已选 ${a.routeIds.length} / ${state.routes.length}</span></summary>${state.routes.length?`<div class="route-tools"><button type="button" class="route-bulk route-all">全选</button><button type="button" class="route-bulk route-none">全不选</button>${state.routes.length>8?'<input class="agent-route-search" placeholder="搜索节点">':''}</div>`:''}<div class="agent-route-list">${state.routes.map(r=>`<label class="${a.routeIds.includes(r.id)?'checked':''}" data-search="${escapeHtml((r.name+' '+r.alias).toLowerCase())}"><input type="checkbox" data-route-id="${r.id}" ${a.routeIds.includes(r.id)?'checked':''}><span><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/</small></span></label>`).join('')||'<small>请先创建 Emby 节点</small>'}</div></details><div class="node-actions"><button class="btn primary save-agent">保存名称、带宽与节点</button>${a.canDelete?'<button class="btn ghost danger delete-agent">从面板删除</button>':''}</div></div></details>${status||a.error?status||`<div class="node-test show"><span class="bad">●</span>&nbsp;${escapeHtml(a.error)}</div>`:''}${!local&&a.agentVersion&&state.panelVersion&&!probeCurrent?`<div class="node-test show"><span class="warn">●</span>&nbsp;${a.agentVersion!==state.panelVersion?`代理程序 ${escapeHtml(a.agentVersion)} 落后于面板 ${escapeHtml(state.panelVersion)}`:'面板已更新，这台机器的代理程序还是旧代码'}，在该机器执行 <code>sudo aegis-relay-agent update</code></div>`:''}</article>`}).join('')||'<div class="empty-state"><h3>还没有代理机器</h3><p>生成一次性安装指令，机器注册后自动出现</p><button class="btn primary open-agent">添加机器</button></div>';
+  $$('#agent-grid details').forEach(d=>{if(opened.has(d.closest('.agent-card')?.dataset.id+'|'+d.className))d.open=true});
   $('#agent-grid').querySelectorAll('.agent-card').forEach(card=>{const agent=state.agents.find(item=>item.id===card.dataset.id);const search=card.querySelector('.agent-route-search');if(search)search.oninput=()=>{const q=search.value.trim().toLowerCase();card.querySelectorAll('.agent-route-list label').forEach(l=>{l.style.display=!q||(l.dataset.search||'').includes(q)?'':'none'})};const counter=card.querySelector('.routes-count'),syncRoutes=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.closest('label').classList.toggle('checked',b.checked));if(counter)counter.textContent=`已选 ${card.querySelectorAll('[data-route-id]:checked').length} / ${state.routes.length}`};card.querySelectorAll('[data-route-id]').forEach(box=>box.addEventListener('change',syncRoutes));const allBtn=card.querySelector('.route-all'),noneBtn=card.querySelector('.route-none');if(allBtn)allBtn.onclick=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.checked=true);syncRoutes()};if(noneBtn)noneBtn.onclick=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.checked=false);syncRoutes()};// Deploying nodes and switching the proxy domain are two unrelated operations and must stay on two
 // buttons. Sending them together made a management-only panel machine impossible to configure: its
 // proxy domain field is empty (or equals the panel domain), the server rejects that with 400/409,
@@ -1092,14 +1104,47 @@ $('#mobile-menu').onclick=e=>{if(e.target.id==='mobile-menu')closeMenu()};
 $('#nav-logout').onclick=()=>$('#logout').onclick();
 $$('[data-page]').forEach(b=>b.onclick=()=>switchPage(b.dataset.page));$$('[data-jump]').forEach(b=>b.onclick=()=>switchPage(b.dataset.jump));
 
-function setValue(id,v){$(id).value=v??''}function resetDrawer(){state.editing=null;$('#form-title').textContent='新增 Emby 节点';for(const id of ['#name','#alias','#access-key','#tags','#notes','#upstreams','#speed-limit','#monthly-quota','#reminder-days','#access-threshold','#profile-ua','#profile-client','#profile-device','#profile-device-id'])setValue(id,'');for(const id of ['#private','#show-home','#favorite','#media-direct','#priority'])setValue(id,'false');setValue('#access-mode','key');setValue('#tls','true');$('#access-mode').disabled=false;$('#access-key').disabled=false;$('#profile-enabled').checked=false;setValue('#stream-rewrite-domains','');$('#stream-rewrite-enabled').checked=false;$('#save-node').textContent='创建节点';renderPresets();markActivePreset();renderChannels(null)}
-function openDrawer(route=null){resetDrawer();if(route){state.editing=route.id;$('#form-title').textContent=`编辑 · ${route.name}`;setValue('#name',route.name);setValue('#alias',route.alias);setValue('#tags',route.tags.join(', '));setValue('#notes',route.notes);setValue('#upstreams',route.upstreams.join('\n'));setValue('#access-mode',route.accessMode);$('#access-mode').disabled=false;$('#access-key').disabled=false;$('#access-key').placeholder=route.accessMode==='key'?'如需更换密码请用列表中的“密码”按钮':'留空则安全随机生成';setValue('#private',String(route.allowPrivate));setValue('#tls',String(route.tlsVerify));setValue('#show-home',String(route.showOnHome));setValue('#favorite',String(route.favorite));setValue('#speed-limit',route.speedLimitMbps);setValue('#media-direct',String(route.mediaDirect===true));setValue('#priority',String(route.priority===true));setValue('#monthly-quota',route.monthlyQuotaGB);setValue('#reminder-days',route.reminderDays);setValue('#access-threshold',route.accessAlertThreshold||0);$('#profile-enabled').checked=route.clientProfile.enabled===true;setValue('#profile-ua',route.clientProfile.userAgent);setValue('#profile-client',route.clientProfile.client);setValue('#profile-device',route.clientProfile.deviceName);setValue('#profile-device-id',route.clientProfile.deviceId);const sr=route.streamRewrite||{};$('#stream-rewrite-enabled').checked=sr.enabled===true;setValue('#stream-rewrite-domains',(sr.domains||[]).join('\n'));$('#save-node').textContent='保存修改';renderChannels(route)}const _deployField=$('#deploy-agent-field');if(route){if(_deployField)_deployField.classList.add('hidden')}else if(_deployField){_deployField.classList.remove('hidden');populateDeployAgents()}markActivePreset();$('#drawer-backdrop').classList.remove('hidden');$('#node-drawer').classList.remove('hidden')}
+function setValue(id,v){$(id).value=v??''}function resetDrawer(){state.editing=null;state.drawerIcon='';paintDrawerIcon();$('#form-title').textContent='新增节点';for(const id of ['#name','#alias','#access-key','#tags','#notes','#upstreams','#speed-limit','#monthly-quota','#reminder-days','#access-threshold','#profile-ua','#profile-client','#profile-device','#profile-device-id'])setValue(id,'');for(const id of ['#private','#show-home','#favorite','#media-direct','#priority'])setValue(id,'false');setValue('#access-mode','key');setValue('#tls','true');$('#access-mode').disabled=false;$('#access-key').disabled=false;$('#profile-enabled').checked=false;setValue('#stream-rewrite-domains','');$('#stream-rewrite-enabled').checked=false;$('#save-node').textContent='创建节点';renderPresets();markActivePreset();renderChannels(null)}
+function openDrawer(route=null){resetDrawer();if(route){state.editing=route.id;state.drawerIcon=route.icon||'';paintDrawerIcon();$('#form-title').textContent=route.name;setValue('#name',route.name);setValue('#alias',route.alias);setValue('#tags',route.tags.join(', '));setValue('#notes',route.notes);setValue('#upstreams',route.upstreams.join('\n'));setValue('#access-mode',route.accessMode);$('#access-mode').disabled=false;$('#access-key').disabled=false;$('#access-key').placeholder=route.accessMode==='key'?'如需更换密码请用列表中的“密码”按钮':'留空则安全随机生成';setValue('#private',String(route.allowPrivate));setValue('#tls',String(route.tlsVerify));setValue('#show-home',String(route.showOnHome));setValue('#favorite',String(route.favorite));setValue('#speed-limit',route.speedLimitMbps);setValue('#media-direct',String(route.mediaDirect===true));setValue('#priority',String(route.priority===true));setValue('#monthly-quota',route.monthlyQuotaGB);setValue('#reminder-days',route.reminderDays);setValue('#access-threshold',route.accessAlertThreshold||0);$('#profile-enabled').checked=route.clientProfile.enabled===true;setValue('#profile-ua',route.clientProfile.userAgent);setValue('#profile-client',route.clientProfile.client);setValue('#profile-device',route.clientProfile.deviceName);setValue('#profile-device-id',route.clientProfile.deviceId);const sr=route.streamRewrite||{};$('#stream-rewrite-enabled').checked=sr.enabled===true;setValue('#stream-rewrite-domains',(sr.domains||[]).join('\n'));$('#save-node').textContent='保存修改';renderChannels(route)}const _deployField=$('#deploy-agent-field');if(route){if(_deployField)_deployField.classList.add('hidden')}else if(_deployField){_deployField.classList.remove('hidden');populateDeployAgents()}markActivePreset();$('#drawer-backdrop').classList.remove('hidden');$('#node-drawer').classList.remove('hidden')}
 async function populateDeployAgents(){const sel=$('#deploy-agent');if(!sel)return;sel.innerHTML='<option value="">面板本机（默认）</option>';try{const d=await call('/agents'),remote=(d.agents||[]).filter(a=>a.id&&a.id!=='local');sel.insertAdjacentHTML('beforeend',remote.map(a=>`<option value="${escapeHtml(a.id)}">${escapeHtml(a.name||a.id)}${a.domain?' · '+escapeHtml(a.domain):(a.proxyMode==='ip'?' · IP 反代':'')}</option>`).join(''));if(remote.length===1)sel.value=remote[0].id}catch{}}
 function closeDrawer(){$('#drawer-backdrop').classList.add('hidden');$('#node-drawer').classList.add('hidden')}
-function formData(){return{name:value('#name'),alias:value('#alias'),accessKey:value('#access-key'),tags:value('#tags'),notes:value('#notes'),upstreams:value('#upstreams'),accessMode:value('#access-mode'),allowPrivate:bool('#private'),tlsVerify:bool('#tls'),showOnHome:bool('#show-home'),favorite:bool('#favorite'),speedLimitMbps:Number(value('#speed-limit')||0),mediaDirect:bool('#media-direct'),priority:bool('#priority'),monthlyQuotaGB:Number(value('#monthly-quota')||0),reminderDays:Number(value('#reminder-days')||0),accessAlertThreshold:Number(value('#access-threshold')||0),clientProfile:{enabled:$('#profile-enabled').checked,userAgent:value('#profile-ua'),client:value('#profile-client'),deviceName:value('#profile-device'),deviceId:value('#profile-device-id')},streamRewrite:{enabled:$('#stream-rewrite-enabled').checked,domains:value('#stream-rewrite-domains')}}}
+function formData(){return{icon:state.drawerIcon||'',name:value('#name'),alias:value('#alias'),accessKey:value('#access-key'),tags:value('#tags'),notes:value('#notes'),upstreams:value('#upstreams'),accessMode:value('#access-mode'),allowPrivate:bool('#private'),tlsVerify:bool('#tls'),showOnHome:bool('#show-home'),favorite:bool('#favorite'),speedLimitMbps:Number(value('#speed-limit')||0),mediaDirect:bool('#media-direct'),priority:bool('#priority'),monthlyQuotaGB:Number(value('#monthly-quota')||0),reminderDays:Number(value('#reminder-days')||0),accessAlertThreshold:Number(value('#access-threshold')||0),clientProfile:{enabled:$('#profile-enabled').checked,userAgent:value('#profile-ua'),client:value('#profile-client'),deviceName:value('#profile-device'),deviceId:value('#profile-device-id')},streamRewrite:{enabled:$('#stream-rewrite-enabled').checked,domains:value('#stream-rewrite-domains')}}}
 $('#access-mode').onchange=()=>{$('#access-key').disabled=value('#access-mode')==='alias_only';if($('#access-key').disabled)setValue('#access-key','')};
 $('#save-node').onclick=async()=>{try{const data=formData();if(state.editing){const before=state.routes.find(x=>x.id===state.editing),changed=before&&before.accessMode!==data.accessMode;if(changed&&!await confirmAction(data.accessMode==='key'?'开启连接密码后，客户端地址会变成带密码的新地址，所有现有客户端都需要重新填写。确认继续吗？':'关闭连接密码后，只要知道短路径的人都能访问这个节点，且客户端地址会变短。确认继续吗？'))return;if(!changed){delete data.accessMode;delete data.accessKey}const updated=await call(`/routes/${state.editing}`,{method:'PATCH',body:JSON.stringify(data)});const target=state.routes.find(x=>x.id===state.editing);if(target)target._url=null;if(changed&&updated.clientPath){closeDrawer();await refreshAll();showSecret(credentialText(updated.route,updated),{title:'客户端地址已更新',description:'连接密码设置已更改，请把下面的新地址同步到所有客户端。'});return}toast('节点已更新')}else{const x=await call('/routes',{method:'POST',body:JSON.stringify({...data,agentId:value('#deploy-agent')})});showSecret(credentialText(x.route,x))}closeDrawer();await refreshAll()}catch(e){toast(e.message,true)}};
 $('#profile-ua').oninput=markActivePreset;$('#close-drawer').onclick=closeDrawer;$('#cancel-edit').onclick=closeDrawer;$('#drawer-backdrop').onclick=closeDrawer;$$('.add-node').forEach(b=>b.onclick=()=>openDrawer());$('#global-add').onclick=()=>openDrawer();
+
+// Node icon picker. Libraries and every thumbnail come through the panel, so the browser never talks
+// to GitHub; opening it searches the library for the node's own name first.
+const picker={libs:[],lib:'',icons:[]};
+function drawerRoute(){return state.routes.find(r=>r.id===state.editing)||{id:'',enabled:true}}
+function paintDrawerIcon(){const r=drawerRoute();$('#node-icon-preview').innerHTML=`<span class="line-badge" style="${lineStyle(r)}">${markInner(r,state.drawerIcon)}</span>`;$('#clear-icon').hidden=!state.drawerIcon}
+async function openIconPicker(){
+  setValue('#icon-search',value('#name').trim());
+  $('#icon-modal').classList.remove('hidden');
+  try{const d=await call('/icon-libraries');picker.libs=d.libraries||[];if(!picker.libs.some(l=>l.id===picker.lib))picker.lib=picker.libs[0]?.id||'';
+    $('#icon-lib').innerHTML=picker.libs.map(l=>`<option value="${escapeHtml(l.id)}">${escapeHtml(l.name||new URL(l.url).pathname.split('/').pop())}</option>`).join('');$('#icon-lib').value=picker.lib;
+    await loadIconLibrary(picker.lib)}catch(e){$('#icon-grid').innerHTML=`<div class="empty-state"><p>${escapeHtml(e.message)}</p></div>`}
+}
+async function loadIconLibrary(id){
+  picker.lib=id;picker.icons=[];
+  const grid=$('#icon-grid');grid.innerHTML='<div class="empty-state"><p>正在加载图标库…</p></div>';
+  try{const d=await call(`/icon-libraries/${encodeURIComponent(id)}`);if(picker.lib!==id)return;picker.icons=d.icons||[];const opt=$('#icon-lib').querySelector(`option[value="${CSS.escape(id)}"]`);if(opt&&d.name)opt.textContent=d.name;renderIconGrid()}
+  catch(e){if(picker.lib===id)grid.innerHTML=`<div class="empty-state"><p>${escapeHtml(e.message)}</p></div>`}
+}
+function renderIconGrid(){
+  const q=value('#icon-search').trim().toLowerCase(),all=picker.icons.map((name,i)=>({name,i,key:String(name).toLowerCase()}));
+  const hits=q?all.filter(x=>x.key.includes(q)||(x.key.length>=2&&q.includes(x.key))):[];
+  const list=(q&&hits.length?hits:all).slice(0,360);
+  $('#icon-grid').innerHTML=list.map(x=>`<button type="button" data-i="${x.i}" class="${q&&hits.length?'match':''}" title="${escapeHtml(x.name)}"><img src="${escapeHtml(`${base}/icon-libraries/${encodeURIComponent(picker.lib)}/${x.i}`)}" alt="" loading="lazy"><span>${escapeHtml(x.name)}</span></button>`).join('')||'<div class="empty-state"><p>这个图标库是空的</p></div>';
+}
+$('#icon-grid').onclick=async e=>{const b=e.target.closest('button[data-i]');if(!b)return;b.disabled=true;try{const d=await call('/node-icons',{method:'POST',body:JSON.stringify({library:picker.lib,index:Number(b.dataset.i)})});state.drawerIcon=d.icon;paintDrawerIcon();$('#icon-modal').classList.add('hidden');toast('图标已选好，保存节点后生效')}catch(err){toast(err.message,true)}finally{b.disabled=false}};
+$('#icon-search').oninput=renderIconGrid;
+$('#icon-lib').onchange=()=>loadIconLibrary(value('#icon-lib'));
+$('#pick-icon').onclick=openIconPicker;
+$('#clear-icon').onclick=()=>{state.drawerIcon='';paintDrawerIcon()};
+$('#close-icon-modal').onclick=()=>$('#icon-modal').classList.add('hidden');
+$('#icon-modal').onclick=e=>{if(e.target.id==='icon-modal')$('#icon-modal').classList.add('hidden')};
+$('#add-icon-lib').onclick=async()=>{const url=value('#icon-lib-url').trim();if(!url)return;try{const urls=picker.libs.filter(l=>l.custom).map(l=>l.url);const d=await call('/icon-libraries',{method:'PUT',body:JSON.stringify({urls:[...urls,url]})});setValue('#icon-lib-url','');picker.libs=d.libraries;const added=picker.libs.find(l=>l.url===url)||picker.libs.at(-1);picker.lib=added.id;await openIconPicker()}catch(e){toast(e.message,true)}};
 
 async function openAgentModal(){try{setValue('#agent-name','');setValue('#agent-domain-new','');$('#agent-command-wrap').classList.add('hidden');$('#agent-enroll-form').classList.remove('hidden');const routesHost=$('#agent-enroll-routes');routesHost.innerHTML=state.routes.map(route=>`<label><input type="checkbox" data-enroll-route="${route.id}"><span><b>${escapeHtml(route.name)}</b><small>/${escapeHtml(route.alias)}/</small></span></label>`).join('')||'<small>暂时不部署节点，注册后仍可选择。</small>';routesHost.onchange=e=>{const box=e.target.closest('[data-enroll-route]');if(box)box.closest('label').classList.toggle('checked',box.checked)};$('#agent-modal').classList.remove('hidden');setTimeout(()=>$('#agent-name').focus(),0)}catch(e){toast(e.message,true)}}
 function closeAgentModal(){$('#agent-modal').classList.add('hidden');$('#agent-command').textContent=''}
@@ -1139,7 +1184,7 @@ function applyLive(live){
   if(available)recordRate(live.total);
   if(state.page==='dashboard'){
     figure('#current-rate',available?rateText(live.total,true):'—');
-    write($('#m-active'),available?String(live.active||0):'—');
+    figure('#m-active',available?(live.active||0)+' 条':'—');
     write($('#m-running'),connectionNote(live.active||0,live.idle||0,live.waiting||0));
     renderMachines(machines,data);
     renderRouteMap(machines);

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>AegisRelay · Emby Gateway</title>
+  <title>AegisRelay</title>
   <link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/noto-sans-sc-ui-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="fonts.css">
@@ -14,128 +14,126 @@
 <body>
   <section id="auth" class="auth-shell">
     <div class="auth-panel">
-      <div class="brand auth-brand"><span class="brand-mark"><svg viewBox="0 0 32 34" aria-hidden="true"><path d="M16 2 29 7v10q-1 9-13 15Q4 26 3 17V7Z"/><path class="mark-bar" d="M9 21 16 9l7 12h-4l-3-5-3 5Z"/></svg></span><div><strong>AegisRelay</strong><small>Emby 反代管理面板</small></div></div>
-      <div id="setup" class="auth-form hidden"><h2>创建管理员</h2><p>两步验证可稍后在「个人设置」中开启。</p><label>管理员名称<input id="su-user" value="admin" autocomplete="username"></label><label>强密码<input id="su-pass" type="password" autocomplete="new-password" placeholder="至少 14 位"></label><label>Setup Token<input id="su-token" type="password" autocomplete="off" placeholder="安装程序生成的一次性令牌"></label><button id="setup-btn" class="btn primary">创建管理员</button></div>
-      <div id="login" class="auth-form hidden"><h2>登录</h2><p>会话 30 分钟无操作后失效。</p><label>密码<input id="password" type="password" autocomplete="current-password"></label><label>动态验证码 <small class="label-note">未开启两步验证时留空</small><input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000"></label><button id="login-btn" class="btn primary">登录</button></div>
+      <div class="brand auth-brand"><span class="brand-mark"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M1 35 16 5h9L10 35zM13 35l9-18 4.5 9-4.4 9z"/><path class="mark-bar" d="M22 17l4.6-9.2L40 35H30.8z"/></svg></span><div><strong>AegisRelay</strong></div></div>
+      <div id="setup" class="auth-form hidden"><h2>创建管理员</h2><label>管理员名称<input id="su-user" value="admin" autocomplete="username"></label><label>强密码<input id="su-pass" type="password" autocomplete="new-password" placeholder="至少 14 位"></label><label>Setup Token<input id="su-token" type="password" autocomplete="off" placeholder="安装程序生成的一次性令牌"></label><button id="setup-btn" class="btn primary">创建管理员</button></div>
+      <div id="login" class="auth-form hidden"><h2>登录</h2><label>密码<input id="password" type="password" autocomplete="current-password"></label><label>动态验证码 <small class="label-note">未开启两步验证时留空</small><input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000"></label><button id="login-btn" class="btn primary">登录</button></div>
       <p id="gate-msg" class="error"></p>
     </div>
   </section>
 
   <div id="app" class="app-shell hidden">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark"><svg viewBox="0 0 32 34" aria-hidden="true"><path d="M16 2 29 7v10q-1 9-13 15Q4 26 3 17V7Z"/><path class="mark-bar" d="M9 21 16 9l7 12h-4l-3-5-3 5Z"/></svg></span><div><strong>AegisRelay</strong><small>Emby 反代面板</small></div></div>
+      <div class="brand"><span class="brand-mark"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M1 35 16 5h9L10 35zM13 35l9-18 4.5 9-4.4 9z"/><path class="mark-bar" d="M22 17l4.6-9.2L40 35H30.8z"/></svg></span><div><strong>AegisRelay</strong></div></div>
       <nav>
-        <p class="nav-group">工作区</p>
-        <button data-page="dashboard" class="active"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>运行概览</button>
-
-        <button data-page="nodes"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>节点管理</button>
-        <button data-page="agents"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M6.7 16.8l3.8-4M17.3 16.8l-3.8-4"/></svg>代理机器</button>
-        <p class="nav-group">监控</p>
-        <button data-page="traffic"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg>流量统计</button>
-        <button data-page="access"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/></svg>访问监控</button>
-        <button data-page="diagnostics"><svg viewBox="0 0 24 24"><path d="M3 12h4l2 6 4-14 2 8h6"/></svg>故障诊断</button>
-        <p class="nav-group">系统</p>
-        <button data-page="audit"><svg viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>安全审计</button>
-        <button data-page="notifications"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 01-3.4 0"/></svg>通知提醒</button>
-        <button data-page="account"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>个人设置</button>
-        <button data-page="deployment"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><rect x="9" y="14" width="6" height="6"/></svg>部署向导</button>
+        <button data-page="dashboard" class="active">运行概览</button>
+        <button data-page="nodes">节点管理</button>
+        <button data-page="agents">代理机器</button>
+        <button data-page="traffic">流量统计</button>
+        <button data-page="access">访问监控</button>
+        <button data-page="diagnostics">故障诊断</button>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <button data-page="audit">安全审计</button>
+        <button data-page="notifications">通知提醒</button>
+        <button data-page="account">个人设置</button>
+        <button data-page="deployment">部署向导</button>
       </nav>
-      <div class="sidebar-foot"><span class="security-state">vAPP_VERSION</span><button id="logout" class="text-btn">退出登录</button></div>
+      <div class="sidebar-foot"><span class="security-state">vAPP_VERSION <span id="panel-build" class="build-id"></span></span><button id="logout" class="text-btn">退出</button></div>
     </aside>
 
     <main class="workspace">
-      <header class="topbar"><div><p id="breadcrumb">控制台 / 运行概览</p><h1 id="page-title">运行概览</h1></div><div class="top-actions"><span id="live-state" class="live disconnected"><i></i><span>连接中</span></span><button id="theme-toggle" class="icon-btn-box" aria-label="切换深浅主题"><svg class="ico-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="ico-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg></button><button id="global-add" aria-label="新增节点" class="btn primary"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>新增节点</button><button id="nav-toggle" class="nav-toggle" aria-label="打开菜单"><svg viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button></div></header>
+      <header class="topbar"><div><p id="breadcrumb" hidden></p><h1 id="page-title">运行概览</h1></div><div class="top-actions"><span id="live-state" class="live disconnected"><i></i><span>连接中</span></span><button id="theme-toggle" class="icon-btn-box" aria-label="切换深浅主题"><svg class="ico-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="ico-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg></button><button id="global-add" aria-label="新增节点" class="btn primary">新增节点</button><button id="nav-toggle" class="nav-toggle" aria-label="打开菜单"><svg viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button></div></header>
 
       <section id="dashboard-page" class="page active-page">
-
         <article class="panel summary">
           <div class="hero">
-            <div class="between"><h3>实时转发速率</h3><small>最近 5 分钟</small></div>
+            <div class="hero-head"><h3>实时转发速率</h3><small>最近 5 分钟</small></div>
             <div class="reading"><strong id="current-rate">—</strong><small id="rate-peak"></small></div>
-            <div class="chart-box" id="rate-chart" tabindex="0" role="slider" aria-label="转发速率，方向键查看采样" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
-              <svg class="chart" viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
-                <defs><linearGradient id="wash" x1="0" x2="0" y1="0" y2="1"><stop stop-color="var(--plot)" stop-opacity=".22"/><stop offset="1" stop-color="var(--plot)" stop-opacity="0"/></linearGradient><filter id="rate-glow" x="-5%" y="-40%" width="110%" height="180%"><feGaussianBlur in="SourceGraphic" stdDeviation="2.4" result="blur"/><feComponentTransfer in="blur" result="soft"><feFuncA type="linear" slope=".55"/></feComponentTransfer><feMerge><feMergeNode in="soft"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
-                <path d="M0 8H600M0 52H600M0 96H600" stroke="var(--line)" stroke-dasharray="4 5"/>
-                <path id="rate-fill" fill="url(#wash)" stroke="none"/>
-                <path id="rate-line" filter="url(#rate-glow)" stroke-width="2" vector-effect="non-scaling-stroke" stroke="var(--plot)"/>
-              </svg>
-              <span class="cross" hidden></span><i class="cursor-dot" hidden></i><span class="chart-tip" hidden></span><span class="chart-note" id="rate-note">采样建立中…</span>
+            <div class="chart-frame">
+              <div class="chart-y" id="rate-y" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+              <div class="chart-box" id="rate-chart" tabindex="0" role="slider" aria-label="转发速率，方向键查看采样" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+                <svg class="chart" viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
+                  <path class="grid" d="M0 12H600M0 40H600M0 68H600M0 96H600"/>
+                  <path id="rate-fill" stroke="none"/>
+                  <path id="rate-line" stroke-width="2" vector-effect="non-scaling-stroke"/>
+                </svg>
+                <span class="cross" hidden></span><i class="cursor-dot" hidden></i><span class="chart-tip" hidden></span><span class="chart-note" id="rate-note">采样建立中…</span>
+              </div>
             </div>
             <div class="axis" id="rate-axis"></div>
           </div>
           <div class="stats">
-            <div class="kpi"><svg class="kpi-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7H7a5 5 0 000 10h2M15 7h2a5 5 0 010 10h-2M8.5 12h7"/></svg><small>活动连接</small><strong id="m-active"></strong><small id="m-running"></small></div>
-            <div class="kpi"><svg class="kpi-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9.5 2.5h5"/></svg><small>启播耗时 P50</small><strong id="m-ttfb"></strong><small id="m-p90"></small></div>
-            <div class="kpi"><svg class="kpi-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20V4M3.5 7.5L7 4l3.5 3.5M17 4v16M13.5 16.5L17 20l3.5-3.5"/></svg><small>今日流量 · UTC</small><strong id="m-today"></strong><small id="m-month-traffic"></small></div>
-            <div class="kpi"><svg class="kpi-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7.5 7.5h.01M7.5 16.5h.01"/></svg><small>健康机器</small><strong id="m-agents"></strong><small id="m-agent-state"></small></div>
+            <div class="kpi"><small class="tip" tabindex="0">活动连接<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-running"></span></small><strong id="m-active"></strong></div>
+            <div class="kpi"><small class="tip" tabindex="0">今日流量<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-month-traffic"></span></small><strong id="m-today"></strong></div>
+            <div class="kpi"><small class="tip" tabindex="0">健康机器<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-agent-state"></span></small><strong id="m-agents"></strong></div>
+            <div class="kpi"><small class="tip" tabindex="0">起播耗时<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-p90"></span></small><strong id="m-ttfb"></strong></div>
           </div>
-        </article>
-        <article class="panel dashboard-node-panel">
-          <div class="panel-head"><h3>节点部署</h3><div class="legend"><span>代理正常</span><span>需关注</span><button class="link-btn" id="map-toggle">矩阵视图</button></div></div>
-          <div id="dashboard-nodes" class="route-map"></div>
-          <div class="map-footer"><span id="map-hint"></span><button class="link-btn" id="unlock-line" hidden>全部线路</button><button data-jump="agents" class="link-btn">查看机器 →</button></div>
         </article>
         <div class="dash-pair">
-        <article class="panel chart-panel">
-          <div class="panel-head"><h3>每日流量</h3><span class="muted">最近 14 天 · UTC</span></div>
-          <div id="traffic-insights" class="trendnums"></div>
-          <div id="traffic-chart" class="bars"></div>
-        </article>
+          <article class="panel dashboard-node-panel">
+            <div class="panel-head"><h3>节点部署</h3><button class="link-btn" id="map-toggle">矩阵</button></div>
+            <div id="dashboard-nodes" class="route-map"></div>
+            <div class="map-footer"><span id="map-hint"></span><button class="link-btn" id="unlock-line" hidden>全部线路</button></div>
+          </article>
+          <article class="panel chart-panel">
+            <div class="panel-head"><h3>每日流量</h3><span class="muted">近 14 天</span></div>
+            <div id="traffic-insights" class="trendnums"></div>
+            <div id="traffic-chart" class="bars"></div>
+          </article>
+        </div>
         <article class="panel quality-panel">
-          <div class="panel-head"><h3>全网统计</h3><small class="muted">峰值按 UTC 日重置</small></div>
+          <div class="panel-head"><h3>播放质量</h3><small class="muted">按 UTC 日重置</small></div>
           <div id="playback-quality" class="traffic-insights quality-grid">
-            <div><small>节点总数</small><strong id="m-nodes"></strong></div>
-            <div class="lead"><small>全网累计流量</small><strong id="m-traffic"></strong></div>
-            <div><small>累计请求</small><strong id="m-requests"></strong></div>
+            <div class="lead"><small>累计流量</small><strong id="m-traffic"></strong></div>
+            <div><small>节点</small><strong id="m-nodes"></strong></div>
+            <div><small>请求</small><strong id="m-requests"></strong></div>
             <div><small>播放请求</small><strong id="m-playback"></strong></div>
-            <div><small>今日单机峰值</small><strong id="peak-rate"></strong><em id="peak-time"></em></div>
+            <div><small>今日单流峰值</small><strong id="peak-rate"></strong><em id="peak-time"></em></div>
             <div><small>平均播放速率</small><strong id="avg-rate"></strong><em id="avg-samples"></em></div>
-            <div><small>启播耗时 P90</small><strong id="p90-time"></strong><em id="ttfb-samples"></em></div>
+            <div><small>起播 P90</small><strong id="p90-time"></strong><em id="ttfb-samples"></em></div>
           </div>
           <div id="startup-split" class="startup-split" hidden>
-            <div class="split-head"><small>起播耗时拆分 · P50</small><em id="split-verdict"></em></div>
+            <div class="split-head"><small>起播拆分</small><em id="split-verdict"></em></div>
             <div class="split-bar" aria-hidden="true"><i class="s-connect"></i><i class="s-wait"></i><i class="s-first"></i></div>
             <div class="split-legend">
-              <span title="从反代收到请求到连上 Emby（TCP 与 TLS 握手，含失败重试）。用预热好的连接时接近 0。"><b class="s-connect"></b>连上游<strong id="ph-connect"></strong></span>
-              <span title="请求发出后等 Emby 返回响应头：打开文件、转码起步都算在这里。"><b class="s-wait"></b>等 Emby 响应<strong id="ph-wait"></strong></span>
-              <span title="收到响应头到第一块视频数据发给播放器。"><b class="s-first"></b>首个数据块<strong id="ph-first"></strong></span>
-              <span class="split-warm" title="起播时直接用上预热好的上游连接的比例。比例低说明预热没赶上，起播要现场握手。">预热命中<strong id="warm-rate"></strong></span>
+              <span title="连上 Emby 的 TCP 与 TLS 握手；用预热连接时接近 0"><b class="s-connect"></b>连上游<strong id="ph-connect"></strong></span>
+              <span title="等 Emby 返回响应头：打开文件、转码起步"><b class="s-wait"></b>等 Emby 响应<strong id="ph-wait"></strong></span>
+              <span title="收到响应头到第一块数据发给播放器"><b class="s-first"></b>首个数据块<strong id="ph-first"></strong></span>
+              <span class="split-warm" title="起播时用上预热连接的比例">预热命中<strong id="warm-rate"></strong></span>
             </div>
           </div>
         </article>
-        </div>
-        <article class="panel machine-panel"><div class="panel-head"><h3>代理机器</h3><button data-jump="agents" class="link-btn">管理</button></div><div id="dashboard-machines" class="machine-overview"></div></article>
+        <article class="panel machine-panel"><div class="panel-head"><h3>代理机器<span class="count" id="machine-count"></span></h3><button data-jump="agents" class="link-btn">管理机器</button></div><div id="dashboard-machines" class="machine-overview"></div></article>
       </section>
 
+      <section id="nodes-page" class="page hidden"><div class="table-toolbar"><div class="table-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input id="node-search" placeholder="搜索名称、路径或标签"></div><div class="inline-actions"><span id="node-count" class="table-count"></span><button id="export-btn" class="btn ghost">导出</button><button id="import-btn" class="btn ghost">导入</button><button class="btn primary add-node">新增节点</button></div></div><article class="panel table-panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>节点</th><th>客户端地址</th><th>部署</th><th>线路</th><th class="r"></th></tr></thead><tbody id="node-rows"></tbody></table></div></article><div id="node-empty"></div></section>
 
-      <section id="nodes-page" class="page hidden"><div class="section-intro"><div><p>客户端地址、备用线路与流量策略；所有节点流量均由代理全程接管。</p></div><div class="inline-actions"><button id="export-btn" class="btn ghost">导出配置</button><button id="import-btn" class="btn ghost">批量导入</button><button class="btn primary add-node"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>新增节点</button></div></div><div class="table-toolbar"><div class="table-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input id="node-search" placeholder="搜索名称、路径或标签"></div><span id="node-count" class="table-count"></span></div><article class="panel table-panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>节点</th><th>客户端地址</th><th>部署与策略</th><th>线路</th><th style="text-align:right">操作</th></tr></thead><tbody id="node-rows"></tbody></table></div></article><div id="node-empty"></div></section>
+      <section id="agents-page" class="page hidden"><div class="section-intro"><div class="agent-notice" title="控制面不经过播放流量；离线不影响最后一次有效代理配置，卸载后由你手动删除记录。">失联机器会保留，卸载后在机器设置里删除</div><button id="add-agent" class="btn primary">添加机器</button></div><div id="agent-grid" class="node-grid agent-grid"></div></section>
 
-      <section id="agents-page" class="page hidden"><div class="section-intro"><div><p>每台机器可使用独立域名和不同的节点组合，添加后自动注册并保持心跳。</p></div><button id="add-agent" class="btn primary"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M6.7 16.8l3.8-4M17.3 16.8l-3.8-4"/></svg>添加机器</button></div><div class="agent-notice"><strong>控制面不经过播放流量。</strong>失联机器会保留；离线不影响最后一次有效代理配置，卸载后由你手动删除记录。</div><div id="agent-grid" class="node-grid agent-grid"></div></section>
+      <section id="traffic-page" class="page hidden"><article class="panel table-panel"><div class="table-wrap"><table class="traffic-sheet"><thead><tr><th>节点</th><th><button class="sort" data-sort="requests">请求</button></th><th><button class="sort" data-sort="playback">播放请求</button></th><th><button class="sort" data-sort="total">总流量</button></th><th><button class="sort" data-sort="month">本月 / 配额</button></th><th>限速</th><th><button class="sort" data-sort="ttfb">起播 / 峰值 / 均速</button></th><th><button class="sort" data-sort="errors">错误</button></th></tr></thead><tbody id="traffic-table"></tbody></table></div></article></section>
 
-      <section id="traffic-page" class="page hidden"><div class="section-intro"><div><p>按节点查看请求、流量、配额、限速与播放质量。</p></div></div><article class="panel table-panel"><div class="table-wrap"><table class="traffic-sheet"><thead><tr><th>节点</th><th><button class="sort" data-sort="requests">请求</button></th><th><button class="sort" data-sort="playback">播放请求</button></th><th><button class="sort" data-sort="total">总流量</button></th><th><button class="sort" data-sort="month">本月流量 / 配额</button></th><th>限速</th><th><button class="sort" data-sort="ttfb">启播 / 峰值 / 均速</button></th><th><button class="sort" data-sort="errors">错误</button></th></tr></thead><tbody id="traffic-table"></tbody></table></div></article></section>
-      <section id="access-page" class="page hidden"><div class="section-intro"><div><p>按「节点 › 分发通道 › 设备」折叠显示。预警按每个通道 30 天内的<b>不同设备数</b>判断（动态 IP 不计入），阈值在节点编辑里设置。</p></div><button id="refresh-access" class="btn ghost">刷新</button></div><div class="access-tools"><label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="access-search" type="search" placeholder="搜索 IP、设备、客户端或通道" aria-label="搜索访问记录"></label><label class="switch-inline"><input id="access-suspicious" type="checkbox">仅看疑似共享</label><span id="access-count" class="muted"></span></div><div id="access-list" class="access-grid"></div></section>
+      <section id="access-page" class="page hidden"><div class="access-tools"><label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="access-search" type="search" placeholder="搜索 IP、设备、客户端或通道" aria-label="搜索访问记录"></label><label class="switch-inline" title="30 天内不同设备数超过节点阈值的通道；动态 IP 不计入"><input id="access-suspicious" type="checkbox">仅看疑似共享</label><span id="access-count" class="muted"></span><button id="refresh-access" class="btn ghost">刷新</button></div><div id="access-list" class="access-grid"></div></section>
 
-      <section id="diagnostics-page" class="page hidden"><div class="section-intro"><div><p>检查回源连通性、延迟、TLS 证书和请求头策略；只发起轻量探测，不拉取媒体。</p></div><div class="diagnostic-action"><select id="diag-node" aria-label="诊断节点"></select><button id="run-diagnostic" class="btn primary">开始诊断</button><button id="copy-diagnostic" class="btn ghost" disabled>复制诊断摘要</button></div></div><div id="diag-runtime" class="status-strip"></div><div id="diagnostic-result" class="diagnostic-grid"><article class="panel empty-state"><h3>选择节点后点「开始诊断」</h3></article></div></section>
+      <section id="diagnostics-page" class="page hidden"><div class="diagnostic-action"><select id="diag-node" aria-label="诊断节点"></select><button id="run-diagnostic" class="btn primary">开始诊断</button><button id="copy-diagnostic" class="btn ghost" disabled>复制摘要</button></div><div id="diag-runtime" class="status-strip"></div><div id="diagnostic-result" class="diagnostic-grid"><article class="panel empty-state"><h3>选择节点后开始诊断</h3><p>只做轻量探测，不拉取媒体</p></article></div></section>
 
-      <section id="audit-page" class="page hidden"><div class="section-intro"><div><p>最近 100 条管理与变更事件，敏感信息已脱敏。</p></div></div><div class="access-tools"><div id="audit-kinds" class="preset-row audit-kinds" role="group" aria-label="事件类型"></div><label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="audit-search" type="search" placeholder="搜索事件、IP 或详情" aria-label="搜索审计事件"></label></div><article class="panel"><div id="audit-list" class="timeline"></div></article></section>
+      <section id="audit-page" class="page hidden"><div class="access-tools"><div id="audit-kinds" class="preset-row audit-kinds" role="group" aria-label="事件类型"></div><label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="audit-search" type="search" placeholder="搜索事件、IP 或详情" aria-label="搜索审计事件"></label></div><article class="panel plain"><div id="audit-list" class="timeline"></div></article></section>
 
-      <section id="notifications-page" class="page hidden"><div class="section-intro"><div><p>通过 Telegram 推送节点保号提醒；Bot Token 加密存储，不会回显。</p></div></div><div class="dashboard-grid"><article class="panel"><div class="panel-head"><h3>机器人设置</h3><span id="telegram-state" class="pill">未配置</span></div><div class="form-grid"><label>Bot Token<input id="telegram-token" type="password" placeholder="仅设置或轮换时填写"></label><label>Chat ID<input id="telegram-chat" placeholder="个人或群组 Chat ID"></label><label class="full switch-row"><span>启用定时提醒</span><input id="telegram-enabled" type="checkbox"></label></div><div class="inline-actions"><button id="save-notifications" class="btn primary">保存设置</button><button id="test-notifications" class="btn ghost">发送测试消息</button></div></article><article class="panel"><div class="panel-head"><h3>提醒规则</h3></div><p class="muted">在节点编辑器中填写保号周期。达到周期后每天最多提醒一次；完成维护后在节点卡片点击“已保号”，周期会重新计算。</p><p class="muted">通知失败不会影响代理请求，也不会把 Bot Token 写入日志。</p></article></div></section>
+      <section id="notifications-page" class="page hidden"><div class="dashboard-grid"><article class="panel"><div class="panel-head"><h3>Telegram 机器人</h3><span id="telegram-state" class="pill">未配置</span></div><div class="form-grid"><label>Bot Token<input id="telegram-token" type="password" placeholder="仅设置或轮换时填写"></label><label>Chat ID<input id="telegram-chat" placeholder="个人或群组 Chat ID"></label><label class="full switch-row"><span>启用定时提醒</span><input id="telegram-enabled" type="checkbox"></label></div><div class="inline-actions"><button id="save-notifications" class="btn primary">保存</button><button id="test-notifications" class="btn ghost">发送测试消息</button></div></article><article class="panel"><div class="panel-head"><h3>提醒规则</h3></div><p class="muted">在节点编辑里填写保号周期，到期后每天最多提醒一次；维护完成后在节点菜单点「已保号」重新计时。</p></article></div></section>
 
-      <section id="account-page" class="page hidden"><div class="section-intro"><div><p>管理员密码、两步验证与面板图标。</p></div></div>
+      <section id="account-page" class="page hidden">
         <div class="account-grid">
           <article class="panel"><div class="panel-head"><h3>修改密码</h3><span id="account-user" class="pill"></span></div>
             <div class="form-grid"><label class="full">当前密码<input id="pw-current" type="password" autocomplete="current-password"></label><label class="full">新密码<input id="pw-new" type="password" autocomplete="new-password" placeholder="至少 14 位"></label><label class="full">确认新密码<input id="pw-confirm" type="password" autocomplete="new-password"></label></div>
             <div class="inline-actions"><button id="save-password" class="btn primary">更新密码</button></div>
           </article>
           <article class="panel"><div class="panel-head"><h3>两步验证</h3><span id="totp-state" class="pill">未开启</span></div>
-            <p class="muted" id="totp-hint">开启后，登录时除密码外还需要输入动态验证码。</p>
+            <p class="muted" id="totp-hint">开启后登录需要动态验证码。</p>
             <div id="totp-off" class="hidden">
               <div class="form-grid"><label class="full">当前密码<input id="totp-password" type="password" autocomplete="current-password"></label></div>
               <div class="inline-actions"><button id="totp-begin" class="btn primary">开启两步验证</button></div>
             </div>
             <div id="totp-setup" class="hidden">
-              <div class="totp-enroll"><div id="totp-qr" class="totp-qr"></div><div class="totp-manual"><small>用验证器 App 扫描二维码；无法扫码时手动输入密钥：</small><code id="totp-secret"></code></div></div>
-              <div class="form-grid"><label class="full">输入 App 显示的 6 位验证码<input id="totp-code" inputmode="numeric" maxlength="6" placeholder="000000"></label></div>
+              <div class="totp-enroll"><div id="totp-qr" class="totp-qr"></div><div class="totp-manual"><small>用验证器扫描；无法扫码时手动输入密钥：</small><code id="totp-secret"></code></div></div>
+              <div class="form-grid"><label class="full">6 位验证码<input id="totp-code" inputmode="numeric" maxlength="6" placeholder="000000"></label></div>
               <div class="inline-actions"><button id="totp-confirm" class="btn primary">验证并开启</button><button id="totp-cancel" class="btn ghost">取消</button></div>
             </div>
             <div id="totp-on" class="hidden">
@@ -144,69 +142,69 @@
             </div>
           </article>
           <article class="panel"><div class="panel-head"><h3>面板图标</h3><span id="icon-state" class="pill">默认</span></div>
-            <p class="muted">替换左上角标志和浏览器标签页图标；支持 PNG / JPG / GIF / WebP / SVG / ICO，最大 256KB。</p>
-            <div class="icon-preview-row"><span id="icon-preview" class="brand-mark">A</span><div class="inline-actions"><button id="icon-upload" class="btn primary">从本地上传</button><button id="icon-reset" class="btn ghost">恢复默认</button></div><input id="icon-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/x-icon,.ico" class="hidden"></div>
-            <div class="form-grid"><label class="full">或使用在线图片地址<input id="icon-url" type="url" maxlength="500" placeholder="https://example.com/logo.png"><small>面板会在服务器端下载该图片并保存副本，客户端不会再访问原地址。</small></label></div>
+            <div class="icon-preview-row"><span id="icon-preview" class="brand-mark">A</span><div class="inline-actions"><button id="icon-upload" class="btn primary">上传</button><button id="icon-reset" class="btn ghost">恢复默认</button></div><input id="icon-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/x-icon,.ico" class="hidden"></div>
+            <div class="form-grid"><label class="full">在线图片地址<input id="icon-url" type="url" maxlength="500" placeholder="https://example.com/logo.png"><small>面板在服务器端下载并保存副本，最大 256KB。</small></label></div>
             <div class="inline-actions"><button id="icon-apply-url" class="btn ghost">拉取并使用</button></div>
           </article>
         </div>
       </section>
 
-      <section id="deployment-page" class="page hidden"><div class="section-intro"><div><p>面板与代理机器的域名状态和统一证书邮箱。</p></div></div><div id="deployment-status" class="deploy-grid"></div><div class="dashboard-grid"><article class="panel"><div class="panel-head"><h3>统一证书邮箱</h3><span id="certificate-email-state" class="pill">未配置</span></div><div class="form-grid"><label class="full">Let's Encrypt 通知邮箱<input id="certificate-email" type="email" maxlength="254" placeholder="admin@example.com"><small>只需保存一次；本地代理域名切换和以后生成的每条代理机一键指令都会自动使用该邮箱申请证书及接收到期通知。</small></label></div><div class="inline-actions"><button id="save-certificate-email" class="btn primary">保存统一邮箱</button></div></article><article class="panel guide"><ol><li><b>管理域名</b><p>首次安装仍执行 <code>sudo aegis-relay domain panel.example.com admin@example.com</code>，完成 2FA 面板的 HTTPS 收口。</p></li><li><b>准备代理域名</b><p>把另一个域名解析到主代理机器，确认 80/443 可访问；Cloudflare 可保持代理，但不能拦截证书验证路径。</p></li><li><b>面板一键切换</b><p>进入“代理机器”，在“本地 Agent”填写代理域名并保存。系统会自动配置 Nginx、申请证书并重启服务。</p></li><li><b>严格隔离</b><p>切换成功后，管理域名只开放面板和 Agent 控制接口；新代理域名承载 Emby，旧代理域名立即退出 Nginx 路由。</p></li></ol></article></div></section>
+      <section id="deployment-page" class="page hidden"><div id="deployment-status" class="deploy-grid"></div><div class="dashboard-grid"><article class="panel"><div class="panel-head"><h3>统一证书邮箱</h3><span id="certificate-email-state" class="pill">未配置</span></div><div class="form-grid"><label class="full">Let's Encrypt 通知邮箱<input id="certificate-email" type="email" maxlength="254" placeholder="admin@example.com"><small>保存一次即可：本机代理域名和之后生成的每条一键安装指令都用它申请证书。</small></label></div><div class="inline-actions"><button id="save-certificate-email" class="btn primary">保存</button></div></article><article class="panel guide"><ol><li><b>管理域名</b><p>首次安装执行 <code>sudo aegis-relay domain panel.example.com admin@example.com</code>，面板走 HTTPS。</p></li><li><b>准备代理域名</b><p>把另一个域名解析到主代理机器，80/443 可访问；Cloudflare 代理不能拦截证书验证路径。</p></li><li><b>面板一键切换</b><p>在「代理机器」的本机卡片填写代理域名并切换，自动配置 Nginx 与证书。</p></li><li><b>严格隔离</b><p>切换后管理域名只开放面板和 Agent 接口，新代理域名承载 Emby，旧代理域名退出路由。</p></li></ol></article></div></section>
     </main>
-    <div id="bottom-nav" role="navigation" aria-label="快捷导航"><button data-jump="dashboard" class="active"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>概览</button><button data-jump="nodes" class=""><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>节点</button><button data-jump="agents" class=""><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M6.7 16.8l3.8-4M17.3 16.8l-3.8-4"/></svg>机器</button><button data-jump="traffic" class=""><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg>流量</button><button id="bottom-more"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>更多</button></div>
-    <div id="row-pop" role="menu" aria-label="节点操作" hidden></div>
+    <div id="bottom-nav" role="navigation" aria-label="快捷导航"><button data-jump="dashboard" class="active"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>概览</button><button data-jump="nodes"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>节点</button><button data-jump="agents"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h1M7 17h1"/></svg>机器</button><button data-jump="traffic"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>流量</button><button id="bottom-more"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>更多</button></div>
+    <div id="row-pop" role="menu" aria-label="操作" hidden></div>
 
     <div id="mobile-menu" class="mobile-menu hidden"><nav class="mobile-menu-panel">
-      <button data-page="dashboard" class="active"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>运行概览</button>
-      <button data-page="nodes"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>节点管理</button>
-      <button data-page="agents"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M6.7 16.8l3.8-4M17.3 16.8l-3.8-4"/></svg>代理机器</button>
-      <button data-page="traffic"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg>流量统计</button>
-      <button data-page="access"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/></svg>访问监控</button>
-      <button data-page="diagnostics"><svg viewBox="0 0 24 24"><path d="M3 12h4l2 6 4-14 2 8h6"/></svg>故障诊断</button>
-      <button data-page="audit"><svg viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>安全审计</button>
-      <button data-page="notifications"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 01-3.4 0"/></svg>通知提醒</button>
-      <button data-page="account"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>个人设置</button>
-      <button data-page="deployment"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><rect x="9" y="14" width="6" height="6"/></svg>部署向导</button>
-      <button id="nav-logout" class="menu-logout"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><path d="M16 17l5-5-5-5"/><line x1="21" y1="12" x2="9" y2="12"/></svg>退出登录</button>
+      <button data-page="dashboard" class="active">运行概览</button>
+      <button data-page="nodes">节点管理</button>
+      <button data-page="agents">代理机器</button>
+      <button data-page="traffic">流量统计</button>
+      <button data-page="access">访问监控</button>
+      <button data-page="diagnostics">故障诊断</button>
+      <button data-page="audit">安全审计</button>
+      <button data-page="notifications">通知提醒</button>
+      <button data-page="account">个人设置</button>
+      <button data-page="deployment">部署向导</button>
+      <button id="nav-logout" class="menu-logout">退出登录</button>
     </nav></div>
   </div>
 
   <div id="drawer-backdrop" class="backdrop hidden"></div>
-  <aside id="node-drawer" class="drawer hidden"><div class="drawer-head"><div><h2 id="form-title">新增 Emby 节点</h2></div><button id="close-drawer" class="icon-btn">×</button></div><div class="drawer-body">
-    <div class="form-section first"><div><h3>基础设置</h3><p>通常只需要填写名称、短路径和上游地址。</p></div></div>
+  <aside id="node-drawer" class="drawer hidden"><div class="drawer-head"><h2 id="form-title">新增节点</h2><button id="close-drawer" class="icon-btn" aria-label="关闭">×</button></div><div class="drawer-body">
+    <div class="icon-field"><span id="node-icon-preview" class="node-mark-lg"></span><div><b>节点图标</b><div class="inline-actions"><button type="button" id="pick-icon" class="btn ghost">从图标库选择</button><button type="button" id="clear-icon" class="text-btn">清除</button></div></div></div>
     <div class="form-grid simple-form">
-      <label>节点名称<input id="name" placeholder="例如：家庭媒体库"><small>只在管理面板中用于区分节点。</small></label>
-      <label>客户端短路径<input id="alias" placeholder="例如：home"><small>客户端地址中简短易记的一段。</small></label>
-      <label class="full">Emby 上游地址<textarea id="upstreams" placeholder="https://emby-origin.example.com"></textarea><small>填写真实 Emby 地址；有备用线路时换行填写。若连接 Toolbox 通用网关，请粘贴包含 URL 密钥及 /http/ 或 /https/ 的完整网关地址。</small></label>
-      <label>连接密码保护<select id="access-mode"><option value="key">开启（推荐，防止他人盗用）</option><option value="alias_only">关闭（知道短路径即可访问）</option></select><small>开启后密码会成为客户端地址的一部分。</small></label>
-      <label>自定义连接密码<input id="access-key" autocomplete="off" minlength="8" maxlength="64" pattern="[A-Za-z0-9_-]{8,64}" placeholder="留空则安全随机生成"><small>可填写 8–64 位字母、数字、下划线或连字符；创建后仍可查看。</small></label>
-      <label class="full" id="deploy-agent-field">部署到代理机器<select id="deploy-agent"><option value="">面板本机（默认）</option></select><small>选择由哪台已注册的代理机器承载此节点：选了远端机器就只部署到它，客户端地址用该机器的域名对外分发，面板本机不会再跟着开一份。之后仍可在「代理机器」里调整。</small></label>
+      <label>节点名称<input id="name" placeholder="例如：家庭媒体库"></label>
+      <label>客户端短路径<input id="alias" placeholder="例如：home"></label>
+      <label class="full">Emby 上游地址<textarea id="upstreams" placeholder="https://emby-origin.example.com"></textarea><small>有备用线路时换行填写；Toolbox 网关请粘贴含 URL 密钥及 /http/ 或 /https/ 的完整地址。</small></label>
+      <label>连接密码保护<select id="access-mode"><option value="key">开启（推荐，防止他人盗用）</option><option value="alias_only">关闭（知道短路径即可访问）</option></select></label>
+      <label>自定义连接密码<input id="access-key" autocomplete="off" minlength="8" maxlength="64" pattern="[A-Za-z0-9_-]{8,64}" placeholder="留空则安全随机生成"></label>
+      <label class="full" id="deploy-agent-field">部署到代理机器<select id="deploy-agent"><option value="">面板本机（默认）</option></select><small>选了远端机器就只部署到它，地址用该机器的域名，面板本机不会再跟着开一份。</small></label>
     </div>
-    <details class="advanced-settings"><summary>高级设置 <span>一般保持默认即可</span></summary>
+    <details class="advanced-settings"><summary>高级设置</summary>
       <div class="form-grid">
-        <label>上游是否位于内网<select id="private"><option value="false">否（默认）</option><option value="true">是，允许私网地址</option></select><small>只有 192.168.x.x、10.x.x.x 等自有内网地址才开启。</small></label>
-        <label>验证上游 HTTPS 证书<select id="tls"><option value="true">开启（推荐）</option><option value="false">关闭（仅临时排障）</option></select><small>关闭会降低回源连接安全性。</small></label>
-        <label>在公开节点页显示<select id="show-home"><option value="false">不显示（更私密）</option><option value="true">显示节点名称</option></select><small>公开节点页位于当前域名的 /gateway/。</small></label>
+        <label>上游位于内网<select id="private"><option value="false">否（默认）</option><option value="true">是，允许私网地址</option></select></label>
+        <label>验证上游 HTTPS 证书<select id="tls"><option value="true">开启（推荐）</option><option value="false">关闭（仅临时排障）</option></select></label>
+        <label>在公开节点页显示<select id="show-home"><option value="false">不显示</option><option value="true">显示节点名称</option></select></label>
         <label>在管理列表置顶<select id="favorite"><option value="false">不置顶</option><option value="true">置顶</option></select></label>
         <label>节点标签<input id="tags" placeholder="家庭, 4K"></label>
-        <label>视频跳转方式<select id="media-direct"><option value="false">由反代中转（默认）</option><option value="true">交给播放器直连</option></select><small>仅当上游把视频跳转到网盘或 CDN 时生效。直连可绕开本机带宽上限，但播放器必须能访问那个地址，且这部分流量不计入统计、配额和限速。</small></label>
+        <label>视频跳转方式<select id="media-direct"><option value="false">由反代中转（默认）</option><option value="true">交给播放器直连</option></select><small>仅上游把视频跳到网盘或 CDN 时生效；直连流量不计入统计、配额和限速。</small></label>
         <label>限速 Mbps<input id="speed-limit" type="number" min="0" placeholder="0 = 不限速"></label>
-        <label>带宽优先级<select id="priority"><option value="false">普通</option><option value="true">优先</option></select><small>只在机器设置了总带宽、线路跑满时起作用：优先节点按普通节点 4 倍的份额分带宽。</small></label>
+        <label>带宽优先级<select id="priority"><option value="false">普通</option><option value="true">优先</option></select><small>机器总带宽跑满时，优先节点分到 4 倍份额。</small></label>
         <label>月配额 GB<input id="monthly-quota" type="number" min="0" placeholder="0 = 不限额"></label>
-        <label>维护提醒周期（天）<input id="reminder-days" type="number" min="0" max="365" placeholder="0 = 不提醒"></label>
-        <label>可疑设备数预警阈值<input id="access-threshold" type="number" min="0" max="100000" placeholder="0 = 不预警"><small>30 天内不同<b>设备</b>数超过此数就在“访问监控”和节点上标黄，用于发现被转分发。按设备数而非 IP：大陆动态 IP（WiFi/5G）经常变，但一个家庭的设备数是有限的。自用建议 3–8。</small></label>
+        <label>保号提醒周期（天）<input id="reminder-days" type="number" min="0" max="365" placeholder="0 = 不提醒"></label>
+        <label>可疑设备数阈值<input id="access-threshold" type="number" min="0" max="100000" placeholder="0 = 不预警"><small>30 天内不同设备数超过它就标黄；自用建议 3–8。</small></label>
         <label class="full">管理员备注<textarea id="notes" placeholder="仅管理员可见"></textarea></label>
       </div>
-      <div class="form-section"><div><h3>获授权的客户端兼容</h3><p>仅用于你拥有或已获授权的上游。开启后只会补充/覆盖 <code>User-Agent</code> 与 <code>X-Emby-Client</code> 等提示请求头，方便你自建服务器按客户端做兼容处理；<strong>不会改写登录凭据、令牌或播放器上报的真实身份</strong>，因此不会影响播放。它不是用来隐藏真实播放器或绕过上游的设备限制/反代限制的。</p></div><label class="switch-row"><span>启用兼容请求头</span><input id="profile-enabled" type="checkbox"></label><p class="preset-hint">选择一个客户端身份模板快速填充，或在下方手动微调。</p><div id="profile-presets" class="preset-row"></div><div class="form-grid"><label>User-Agent<input id="profile-ua"></label><label>X-Emby-Client<input id="profile-client"></label><label>设备名称<input id="profile-device"></label><label>设备 ID<input id="profile-device-id" placeholder="留空＝不附加设备 ID 提示头"><small>一般留空。仅在你的自建上游需要固定的 <code>X-Emby-Device-Id</code> 提示头时才填写；不影响播放器真实上报的设备身份。</small></label></div></div>
-      <div class="form-section"><div><h3>推流网址反代</h3><p>少数 Emby 服务器<strong>登录和播放用的是两个不同网址</strong>（前后端分离）。开启后，播放也会走你的反代域名、不直连原服务器。<strong>不清楚就保持关闭</strong>；仅用于你自己拥有或已获授权的服务器。</p></div><label class="switch-row"><span>启用</span><input id="stream-rewrite-enabled" type="checkbox"></label><div class="form-grid"><label class="full">播放网址（每行一个）<textarea id="stream-rewrite-domains" rows="3" placeholder="例如 vod.example.net"></textarea><small>填播放用的那个网址，可带端口（如 vod.example.net:8096）。登录网址填在上面的“上游地址”里即可，这里不用填；最多 16 个。</small></label></div></div>
+      <div class="form-section"><div><h3>获授权的客户端兼容</h3><p>仅用于你拥有或已获授权的上游：只补充 <code>User-Agent</code> 与 <code>X-Emby-Client</code> 等提示头，不改写登录凭据、令牌或播放器上报的真实身份，也不能用来绕过上游的设备或反代限制。</p></div><label class="switch-row"><span>启用兼容请求头</span><input id="profile-enabled" type="checkbox"></label><div id="profile-presets" class="preset-row"></div><div class="form-grid"><label>User-Agent<input id="profile-ua"></label><label>X-Emby-Client<input id="profile-client"></label><label>设备名称<input id="profile-device"></label><label>设备 ID<input id="profile-device-id" placeholder="留空＝不附加"></label></div></div>
+      <div class="form-section"><div><h3>推流网址反代</h3><p>只有登录和播放用两个不同网址的服务器才需要；不清楚就保持关闭。</p></div><label class="switch-row"><span>启用</span><input id="stream-rewrite-enabled" type="checkbox"></label><div class="form-grid"><label class="full">播放网址（每行一个，最多 16 个）<textarea id="stream-rewrite-domains" rows="3" placeholder="vod.example.net"></textarea></label></div></div>
     </details>
-      <div class="form-section" id="channels-section"><div><h3>分发通道（多用户）</h3><p>给同一个 Emby 节点生成多把带标签的连接密码，每把 = 一个用户的专属链接（同别名不同密码）。可单独删除某个用户而不影响其他人；“访问监控”会按通道分别统计谁在看、谁把链接转分发了。需先启用连接密码。</p></div><div id="channels-hint" class="preset-hint"></div><div id="channels-list" class="channels-list"></div><div class="channel-add"><input id="channel-label" placeholder="用户名 / 备注，如：小明" maxlength="40"><button type="button" id="add-channel" class="btn ghost">添加通道</button></div></div>
+      <div class="form-section" id="channels-section"><div><h3>分发通道</h3><p>每个通道是一把带标签的连接密码，可单独删除；访问监控按通道统计。</p></div><div id="channels-hint" class="preset-hint"></div><div id="channels-list" class="channels-list"></div><div class="channel-add"><input id="channel-label" placeholder="用户名或备注" maxlength="40"><button type="button" id="add-channel" class="btn ghost">添加通道</button></div></div>
   </div><div class="drawer-foot"><button id="cancel-edit" class="btn ghost">取消</button><button id="save-node" class="btn primary">创建节点</button></div></aside>
 
-  <div id="modal" class="modal hidden"><div class="modal-card"><button id="close-modal" class="icon-btn">×</button><span id="modal-eyebrow" class="eyebrow"></span><h2 id="modal-title">节点连接信息</h2><p id="modal-description">完整节点地址和连接密码可由管理员随时再次查看。</p><pre id="secret"></pre><button id="copy-secret" class="btn primary">复制内容</button></div></div>
-  <div id="import-modal" class="modal hidden"><div class="modal-card"><button id="close-import" class="icon-btn">×</button><h2>导入节点配置</h2><p>粘贴 AegisRelay 导出的 JSON；启用连接密码的节点会生成新密码。</p><textarea id="import-json" class="import-area"></textarea><button id="do-import" class="btn primary">验证并导入</button></div></div>
-  <div id="agent-modal" class="modal hidden"><div class="modal-card agent-modal-card"><button id="close-agent-modal" class="icon-btn">×</button><h2>添加代理机器</h2><p>令牌 10 分钟内有效且只能使用一次。执行一条指令即可完成注册、节点同步、Nginx、HTTPS 证书和自动续期。</p><div id="agent-enroll-form" class="form-grid simple-form"><label>机器名称<input id="agent-name" maxlength="80" placeholder="例如：香港 01"></label><label>代理域名（可选）<input id="agent-domain-new" placeholder="留空＝用本机 IP 反代"><small>填写域名：安装时把 DNS 指向目标机器，自动申请证书走 HTTPS（用部署向导里的统一邮箱）。留空：以本机公网 IP 明文 HTTP 反代，之后可随时在面板切换为域名。</small></label><fieldset class="full enroll-routes"><legend>初始部署的 Emby 节点</legend><div id="agent-enroll-routes" class="agent-route-list"></div></fieldset><button id="create-enrollment" class="btn primary full">生成一键安装指令</button></div><div id="agent-command-wrap" class="command-result hidden"><div class="command-head"><div><span class="eyebrow">一次性安装指令</span><strong id="agent-command-expiry"></strong></div><button id="copy-agent-command" class="btn ghost">复制指令</button></div><pre id="agent-command"></pre><p>在目标 Debian/Ubuntu 机器以 root 权限执行。卸载：<code>sudo aegis-relay-agent uninstall</code></p></div></div></div>
+  <div id="icon-modal" class="modal hidden"><div class="modal-card icon-modal-card"><button id="close-icon-modal" class="icon-btn" aria-label="关闭">×</button><h2>选择节点图标</h2><div class="icon-tools"><select id="icon-lib" aria-label="图标库"></select><label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="icon-search" type="search" placeholder="搜索图标名称" aria-label="搜索图标"></label></div><div id="icon-grid" class="icon-grid"></div><details class="icon-more"><summary>添加图标库</summary><div class="channel-add"><input id="icon-lib-url" type="url" placeholder="https://raw.githubusercontent.com/…/icons.json"><button type="button" id="add-icon-lib" class="btn ghost">添加</button></div></details></div></div>
+  <div id="modal" class="modal hidden"><div class="modal-card"><button id="close-modal" class="icon-btn" aria-label="关闭">×</button><span id="modal-eyebrow" class="eyebrow"></span><h2 id="modal-title">节点连接信息</h2><p id="modal-description">完整节点地址和连接密码可由管理员随时再次查看。</p><pre id="secret"></pre><button id="copy-secret" class="btn primary">复制</button></div></div>
+  <div id="import-modal" class="modal hidden"><div class="modal-card"><button id="close-import" class="icon-btn" aria-label="关闭">×</button><h2>导入节点配置</h2><p>粘贴 AegisRelay 导出的 JSON；启用连接密码的节点会生成新密码。</p><textarea id="import-json" class="import-area"></textarea><button id="do-import" class="btn primary">验证并导入</button></div></div>
+  <div id="agent-modal" class="modal hidden"><div class="modal-card agent-modal-card"><button id="close-agent-modal" class="icon-btn" aria-label="关闭">×</button><h2>添加代理机器</h2><p>令牌 10 分钟内有效且只能用一次；一条指令完成注册、节点同步、Nginx 与证书。</p><div id="agent-enroll-form" class="form-grid simple-form"><label>机器名称<input id="agent-name" maxlength="80" placeholder="例如：香港 01"></label><label>代理域名（可选）<input id="agent-domain-new" placeholder="留空＝用本机 IP 反代"><small>填域名会自动申请证书走 HTTPS；留空用公网 IP 走 HTTP，之后可在面板切换。</small></label><fieldset class="full enroll-routes"><legend>初始部署的节点</legend><div id="agent-enroll-routes" class="agent-route-list"></div></fieldset><button id="create-enrollment" class="btn primary full">生成一键安装指令</button></div><div id="agent-command-wrap" class="command-result hidden"><div class="command-head"><div><span class="eyebrow">一次性安装指令</span><strong id="agent-command-expiry"></strong></div><button id="copy-agent-command" class="btn ghost">复制指令</button></div><pre id="agent-command"></pre><p>在目标 Debian/Ubuntu 机器以 root 执行。卸载：<code>sudo aegis-relay-agent uninstall</code></p></div></div></div>
   <div id="toast" class="toast hidden"></div>
   <dialog id="action-dialog" aria-labelledby="action-title" aria-describedby="action-description">
     <form method="dialog">

@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { NodeIcons, imageKind, isIconName, parseLibrary, normalizeLibraryUrl, DEFAULT_ICON_LIBRARIES } from '../src/node-icons.js';
+
+const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(24, 1)]);
+const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+
+test('image format comes from the bytes and SVG is refused', () => {
+  assert.equal(imageKind(png), 'png');
+  assert.equal(imageKind(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(12)])), 'jpg');
+  assert.equal(imageKind(Buffer.concat([Buffer.from('RIFF0000WEBP'), Buffer.alloc(4)])), 'webp');
+  assert.equal(imageKind(svg), '');
+});
+
+test('libraries parse the player icon-subscription format and drop unusable entries', () => {
+  const lib = parseLibrary(JSON.stringify({ name:'测试库', icons:[{ name:'喜鹊', url:'https://example.com/a.png' }, { name:'bad', url:'javascript:alert(1)' }, { url:'https://example.com/b.png' }] }));
+  assert.equal(lib.name, '测试库');
+  assert.deepEqual(lib.icons.map(i => i.name), ['喜鹊', 'icon-2']);
+  assert.throws(() => parseLibrary('{"icons":[]}'), /没有可用的图标/);
+  assert.throws(() => normalizeLibraryUrl('http://example.com/x.json'), /https/);
+  assert.ok(DEFAULT_ICON_LIBRARIES.every(l => l.url.startsWith('https://raw.githubusercontent.com/')));
+});
+
+test('a picked icon is fetched by the panel, stored under its hash and pruned once unused', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-icons-'));
+  const calls = [];
+  const fetch = async url => { calls.push(url); if (url.endsWith('.json')) return Buffer.from(JSON.stringify({ name:'库', icons:[{ name:'a', url:'https://img.example/a.png' }, { name:'evil', url:'https://img.example/x.svg' }] })); return url.endsWith('.svg') ? svg : png; };
+  const icons = new NodeIcons({ dir, fetch });
+  const lib = icons.list(['https://example.com/mine.json']).find(l => l.id === 'c0');
+  assert.equal(lib.custom, true);
+  const name = await icons.save(lib, 0);
+  assert.ok(isIconName(name) && name.endsWith('.png'));
+  assert.ok(icons.has(name));
+  assert.deepEqual(icons.read(name), png);
+  await icons.image(lib, 0);
+  assert.equal(calls.filter(u => u.endsWith('a.png')).length, 1, 'thumbnails are cached in memory');
+  assert.equal(calls.filter(u => u.endsWith('.json')).length, 1, 'the library is cached');
+  await assert.rejects(icons.save(lib, 1), /PNG、JPG、GIF 或 WebP/);
+  await assert.rejects(icons.image(lib, 9), /图标不存在/);
+  assert.equal(icons.read('../etc/passwd'), null);
+  assert.equal(icons.prune(new Set([name])), 0);
+  assert.equal(icons.prune(new Set()), 1);
+  assert.equal(icons.has(name), false);
+  fs.rmSync(dir, { recursive:true, force:true });
+});
