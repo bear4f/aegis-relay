@@ -105,3 +105,20 @@ export function nodeCounters(nodeId, machines, month=new Date().toISOString().sl
     monthBytes:counter(reports.reduce((n,x)=>n+(!x.month||x.month===month?counter(x.monthBytes):0),0))
   };
 }
+
+// One row per configured node for the dashboard and traffic page. It starts from every route, not from
+// the panel host's own proxy: a panel that only manages remote machines serves no node itself, and
+// building the list from its local counters left every node missing, so the whole page read zero.
+// Counters and quality come from all machines' reports; live connections only from healthy machines.
+export function dashboardNodes(routes, localNodes, machines, channels=()=>({distinctIps:0,distinctDevices:0,suspicious:false})){
+  const local=new Map((Array.isArray(localNodes)?localNodes:[]).map(n=>[n.id,n])),list=Array.isArray(machines)?machines:[];
+  const healthy=list.filter(m=>m?.status==='online'&&m?.proxyHealthy===true);
+  const reportsFor=(ms,id)=>ms.flatMap(m=>(m?.telemetry?.nodes||[]).filter(x=>x?.id===id));
+  return (Array.isArray(routes)?routes:[]).map(r=>{
+    const base=local.get(r.id)||{id:r.id,alias:r.alias,name:r.name,enabled:r.enabled!==false,lastRequest:null,lastStatus:null,quotaBytes:Number(r.monthlyQuotaGB||0)*1024**3,speedLimitMbps:Number(r.speedLimitMbps||0)};
+    const b=channels(r)||{};
+    return {...base,...nodeCounters(r.id,list),...mergePerf(reportsFor(list,r.id)),
+      active:reportsFor(healthy,r.id).reduce((n,x)=>n+counter(x.active),0),
+      distinctIps:counter(b.distinctIps),distinctDevices:counter(b.distinctDevices),accessAlertThreshold:Number(r.accessAlertThreshold||0),suspicious:!!b.suspicious};
+  });
+}
