@@ -144,3 +144,25 @@ test('stopping playback zeroes the live rate within about a second, while chunk-
     assert.equal(metrics.liveView().totalMbps,0);assert.equal(metrics.liveView().nodes[0].currentMbps,0);assert.ok(pulses>before,'listeners hear the stop at once');
   }finally{clearInterval(metrics.sampler);clearTimeout(metrics.stopTimer);}
 });
+
+test("a player's stop report retires its lingering streams at once, by device, never the next item's",()=>{
+  let now=0;const MiB=1024*1024,metrics=new Metrics({data:{},save(){}},{clock:()=>now}),route={id:'p',alias:'p'};let pulses=0;metrics.onTick(()=>pulses++);
+  const realNow=Date.now;let wall=realNow();Date.now=()=>wall;
+  try{
+    const mine=metrics.begin(route,{playback:true,viewer:{device:'tv-1',ip:'10.0.0.2'}}),other=metrics.begin(route,{playback:true,viewer:{device:'phone-9',ip:'10.0.0.2'}});
+    for(let i=0;i<3;i++){mine.addBytes(2*MiB);other.addBytes(MiB);wall+=1000;now+=1000;metrics.sample(1000);}
+    const next=metrics.begin(route,{playback:true,viewer:{device:'tv-1',ip:'10.0.0.2'}}); // next episode already opening
+    assert.equal(metrics.playbackStopped(route,{device:'tv-1',ip:'10.0.0.2'}),1);assert.ok(pulses>3,'stop is reported at once');
+    let v=metrics.liveView();assert.equal(v.active,2,'the other device and the fresh stream still count');
+    // the stopped socket keeps draining, but its bytes no longer count as watching
+    mine.addBytes(4*MiB);wall+=1000;now+=1000;metrics.sample(1000);
+    assert.ok(metrics.liveView().totalMbps<10,`rate ${metrics.liveView().totalMbps}`);
+    assert.equal(metrics.snapshot([route]).inflight.find(x=>x.kind==='stopped').node,'p');
+    // closing the stopped socket later does not count it out twice
+    mine(206,0);assert.equal(metrics.liveView().active,2);
+    // a stop without a device id matches streams that carry none, by address
+    const anon=metrics.begin(route,{playback:true,viewer:{device:'',ip:'10.0.0.7'}});wall+=3000;
+    assert.equal(metrics.playbackStopped(route,{device:'',ip:'10.0.0.7'}),1);
+    other(206,0);next(206,0);anon(206,0);
+  }finally{Date.now=realNow;clearInterval(metrics.sampler);clearTimeout(metrics.stopTimer);}
+});
