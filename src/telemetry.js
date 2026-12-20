@@ -64,7 +64,7 @@ export function sanitizeRelay(value){
 }
 
 // The machine's longest-open requests: node alias, kind and timings only, never an address.
-function cleanInflight(list){return (Array.isArray(list)?list.slice(0,20):[]).filter(x=>x&&typeof x==='object').map(x=>({node:cleanText(x.node,32),kind:x.kind==='stream'?'stream':'request',ageSec:counter(x.ageSec),idleSec:counter(x.idleSec),bytes:counter(x.bytes)}));}
+function cleanInflight(list){return (Array.isArray(list)?list.slice(0,20):[]).filter(x=>x&&typeof x==='object').map(x=>({node:cleanText(x.node,32),kind:['stream','stopped'].includes(x.kind)?x.kind:'request',ageSec:counter(x.ageSec),idleSec:counter(x.idleSec),bytes:counter(x.bytes)}));}
 export function sanitizeTelemetry(value) {
   if(!value||typeof value!=='object'||Array.isArray(value))return null;
   const nodes=[];

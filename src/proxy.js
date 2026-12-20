@@ -255,6 +255,16 @@ function normalizedUpstreams(route) {
   return route.upstream ? [route.upstream] : [];
 }
 
+function isStopReport(method,pathname){
+  return (method==='POST'&&/\/Sessions\/Playing\/Stopped\/?$/i.test(pathname))||(method==='DELETE'&&/\/Users\/[^/]+\/PlayingItems\/[^/]+\/?$/i.test(pathname));
+}
+function playbackTag(req,incoming){
+  const h=req.headers,q=incoming.searchParams,auth=String(h['x-emby-authorization']||h.authorization||'');
+  const m=auth.match(/DeviceId="([^"]*)"/i);
+  const device=String(h['x-emby-device-id']||(m?m[1]:'')||q.get('X-Emby-Device-Id')||q.get('DeviceId')||q.get('deviceId')||'').slice(0,120);
+  const ip=String(firstForwarded(h['x-real-ip'])||firstForwarded(h['x-forwarded-for'])||req.socket?.remoteAddress||'').replace(/^::ffff:/,'').slice(0,45);
+  return{device,ip};
+}
 function isPlaybackPath(pathname) {
   return /\/(?:emby\/)?(?:Videos|Audio|LiveTV)\//i.test(pathname) || /\/Items\/[^/]+\/Download/i.test(pathname);
 }
@@ -583,7 +593,12 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
     const {route}=found, playback=continuation?.playback===true||!!vod||isPlaybackPath(found.rest), requestStart=performance.now();
     const configured=continuation?[continuation.target.href]:vod?[vod.target.href]:orderedTargets(route);
     if(metrics&&!metrics.canServe(route)){res.writeHead(509,{'cache-control':'no-store','retry-after':'3600'});return res.end('monthly traffic quota exceeded');}
-    const metricDone=metrics?.begin(route,{playback,bytesIn:Number(req.headers['content-length']||0)});
+    // Who a playback stream belongs to, so the player's own "stopped" report can retire it at once.
+    const viewerTag=metrics?playbackTag(req,incoming):null;
+    const metricDone=metrics?.begin(route,{playback,bytesIn:Number(req.headers['content-length']||0),viewer:playback?viewerTag:null});
+    // Emby players report a stop through the API. That is the precise moment viewing ended, while the
+    // player's media sockets may linger open for a while; the live view stops counting them now.
+    if(metrics&&req.method!=='GET'&&isStopReport(req.method,found.rest))metrics.playbackStopped?.(route,viewerTag);
     // Log the viewer (IP + device) once per identifiable request, before the client IP is stripped.
     if (metrics && (playback || hasViewerIdentity(req,incoming))) { const info=accessInfoFrom(req,incoming); if(info){ info.channelId=found.channelId||'default'; metrics.recordAccess(route,info); } }
     // Tagged artwork is content-addressed: answer repeats from memory instead of a WAN round trip.

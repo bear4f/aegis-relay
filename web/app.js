@@ -939,7 +939,7 @@ function relayHealth(r){
 function inflightList(list){
   if(!Array.isArray(list)||!list.length)return'';
   const dur=s=>s<60?s+' 秒':s<3600?Math.floor(s/60)+' 分 '+(s%60)+' 秒':Math.floor(s/3600)+' 小时 '+Math.floor(s%3600/60)+' 分';
-  const rows=list.map(x=>{const quiet=x.idleSec>=10;return`<li${quiet?' class="quiet"':''}><code>/${escapeHtml(x.node)}/</code><span>${x.kind==='stream'?'播放流':'其他请求'}</span><span>已持续 ${dur(x.ageSec)}</span><span>已发 ${bytes(x.bytes)}</span><span>${quiet?'空闲 '+dur(x.idleSec):'传输中'}</span></li>`}).join('');
+  const rows=list.map(x=>{const quiet=x.kind==='stopped'||x.idleSec>=5;return`<li${quiet?' class="quiet"':''}><code>/${escapeHtml(x.node)}/</code><span>${x.kind==='stream'?'播放流':x.kind==='stopped'?'已停止播放':'其他请求'}</span><span>已持续 ${dur(x.ageSec)}</span><span>已发 ${bytes(x.bytes)}</span><span>${quiet?'空闲 '+dur(x.idleSec):'传输中'}</span></li>`}).join('');
   return`<details class="agent-inflight"><summary>当前打开的请求 ${list.length} 个</summary><ul>${rows}</ul></details>`;
 }
 function renderAgents(){
