@@ -246,3 +246,5 @@ test('the panel can check GitHub for a newer commit and update itself through a 
   assert.match(server,/rel === '\/panel-update'/);assert.match(server,/verifyPassword\(String\(b\.password\|\|''\),admin\(\)\.passwordHash\)/);assert.match(server,/api\.github\.com\/repos\/bear4f\/aegis-relay\/commits\/main/);
   assert.match(boot,/aegis-relay-update\.path/);assert.match(boot,/data\/panel-commit/);assert.match(boot,/host-panel-update-ready/);
   assert.match(host,/rm -f "\$REQUEST"\nprintf/);assert.match(host,/\/usr\/local\/bin\/aegis-relay update/)});
+test('outdated machines can all be updated from one button that reuses the per-machine update endpoint',()=>{const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
+  assert.match(html,/id="update-all-agents"[^>]*hidden/);assert.match(js,/function updatableAgents/);assert.match(js,/a\.canRemoteUpdate&&a\.status!=='offline'/);assert.match(js,/for\(const a of list\)\{try\{await call\(`\/agents\/\$\{a\.id\}\/update`/)});
