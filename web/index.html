@@ -16,7 +16,7 @@
     <div class="auth-panel">
       <div class="brand auth-brand"><span class="brand-mark"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M1 35 16 5h9L10 35zM13 35l9-18 4.5 9-4.4 9z"/><path class="mark-bar" d="M22 17l4.6-9.2L40 35H30.8z"/></svg></span><div><strong>AegisRelay</strong></div></div>
       <div id="setup" class="auth-form hidden"><h2>创建管理员</h2><label>管理员名称<input id="su-user" value="admin" autocomplete="username"></label><label>强密码<input id="su-pass" type="password" autocomplete="new-password" placeholder="至少 14 位"></label><label>Setup Token<input id="su-token" type="password" autocomplete="off" placeholder="安装程序生成的一次性令牌"></label><button id="setup-btn" class="btn primary">创建管理员</button></div>
-      <div id="login" class="auth-form hidden"><h2>登录</h2><label>密码<input id="password" type="password" autocomplete="current-password"></label><label>动态验证码 <small class="label-note">未开启两步验证时留空</small><input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000"></label><button id="login-btn" class="btn primary">登录</button></div>
+      <div id="login" class="auth-form hidden"><h2>登录</h2><label>密码<input id="password" type="password" autocomplete="current-password"></label><label>动态验证码 <small class="label-note">未开启两步验证时留空</small><input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000"></label><label id="recovery-field" hidden>恢复码<input id="recovery" autocomplete="off" spellcheck="false"></label><button id="use-recovery" type="button" class="text-btn">验证器丢了？使用恢复码</button><button id="login-btn" class="btn primary">登录</button></div>
       <p id="gate-msg" class="error"></p>
     </div>
   </section>

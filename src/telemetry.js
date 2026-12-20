@@ -48,9 +48,15 @@ function cleanViewers(list){
 // A heartbeat over the panel's 256 KiB body limit is refused (413) and the machine drifts to 失联.
 // Keep the most recent viewer rows across all nodes within a fixed budget; distinct counts are unaffected.
 const VIEWER_TOTAL_CAP=400;
+// Rows count, not bytes: long device names can still push 400 rows past the limit, so the newest rows
+// are also kept within a byte budget that leaves room for the rest of the heartbeat.
+const VIEWER_BYTES_CAP=160*1024;
 function capViewers(nodes){
-  const all=nodes.flatMap(n=>n.viewers);if(all.length<=VIEWER_TOTAL_CAP)return;
-  const keep=new Set(all.sort((a,b)=>b.lastSeen-a.lastSeen).slice(0,VIEWER_TOTAL_CAP));
+  let all=nodes.flatMap(n=>n.viewers).sort((a,b)=>b.lastSeen-a.lastSeen),limit=Math.min(all.length,VIEWER_TOTAL_CAP);
+  const size=rows=>Buffer.byteLength(JSON.stringify(rows));
+  while(limit>0&&size(all.slice(0,limit))>VIEWER_BYTES_CAP)limit=Math.floor(limit*.75);
+  if(limit>=all.length)return;
+  const keep=new Set(all.slice(0,limit));
   for(const n of nodes)n.viewers=n.viewers.filter(v=>keep.has(v));
 }
 const POOL_KEYS=['active','free','queued'];
