@@ -34,9 +34,10 @@ test('deleting a node drops its counters from the store and active table',()=>{
   metrics.begin(keep)(200,10,false);metrics.begin(gone)(200,10,false);
   metrics.drop('gone');
   assert.deepEqual(Object.keys(store.data.metrics.routes),['keep']);
-  metrics.begin(keep);
+  metrics.begin(keep);metrics.begin(keep,{playback:true});
   metrics.retainOnly(['keep']);
-  assert.equal(metrics.snapshot([keep]).active,1);
+  // 活动连接 counts playback streams; an API request still being answered is counted apart
+  assert.equal(metrics.snapshot([keep]).active,1);assert.equal(metrics.snapshot([keep]).nodes[0].waiting,1);clearInterval(metrics.sampler);
   metrics.retainOnly([]);
   assert.deepEqual(Object.keys(store.data.metrics.routes),[]);
   assert.equal(metrics.active.size,0);
@@ -109,4 +110,21 @@ test('every sample tick is announced with a small live view, including the last 
   assert.equal(seen.at(-1).totalMbps,0);assert.equal(seen.at(-1).active,0);
   off();metrics.sample(1000);assert.equal(seen.length,5);
   clearInterval(metrics.sampler);
+});
+
+test('open requests are split into streaming, idle streams and other requests, with a bounded list',()=>{
+  let now=0;const store={data:{},save(){}},metrics=new Metrics(store,{clock:()=>now}),route={id:'c1',alias:'magpie'};
+  const realNow=Date.now;let wall=realNow();Date.now=()=>wall;
+  try{
+    const moving=metrics.begin(route,{playback:true}),parked=metrics.begin(route,{playback:true}),api=metrics.begin(route);
+    for(let i=0;i<12;i++){moving.addBytes(65536);wall+=1000;now+=1000;metrics.sample(1000);}
+    const node=metrics.snapshot([route]).nodes[0];
+    assert.deepEqual([node.active,node.idle,node.waiting],[2,1,1]);
+    const live=metrics.liveView();assert.deepEqual([live.active,live.idle,live.waiting],[2,1,1]);
+    const list=metrics.snapshot([route]).inflight;assert.equal(list.length,3);
+    assert.deepEqual(list.map(x=>x.kind).sort(),['request','stream','stream']);assert.ok(list.every(x=>x.node==='magpie'&&x.ageSec===12));
+    assert.ok(list.find(x=>x.bytes>0).idleSec<=1);
+    parked(499,0);api(200,10);moving(206,0);
+    assert.equal(metrics.snapshot([route]).inflight.length,0);
+  }finally{Date.now=realNow;clearInterval(metrics.sampler);}
 });

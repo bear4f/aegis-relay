@@ -27,7 +27,7 @@ export function summarizeViewers(viewers, limit = 200) {
 // day's peak 1-second rate and the average delivered rate of recent streams. Sampling runs on a 1 s
 // timer that only exists while bytes are moving, so the per-chunk streaming path gains nothing but a
 // plain addition.
-const TTFB_SAMPLES = 64, STREAM_SAMPLES = 32, STREAM_MIN_BYTES = 1024 * 1024, STREAM_MIN_MS = 1000, SAMPLE_MS = 1000;
+const TTFB_SAMPLES = 64, STREAM_SAMPLES = 32, STREAM_MIN_BYTES = 1024 * 1024, STREAM_MIN_MS = 1000, SAMPLE_MS = 1000, IDLE_MS = 10_000;
 const mbps = (bytes, ms) => ms > 0 ? Math.round(bytes * 8 / ms / 100) / 10 : 0; // bytes per ms -> Mbps, 0.1 precision
 function percentile(values, p) {
   if (!values.length) return 0;
@@ -86,7 +86,7 @@ export class Metrics {
   constructor(store,{clock=()=>performance.now()}={}) {
     this.clock=clock;
     this.store=store; this.active=new Map(); this.listeners=new Set(); this.tickListeners=new Set(); this.currentDay='';
-    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.tickNo=0;
+    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.inflight=new Set(); this.tickNo=0;
     store.data.metrics ||= { startedAt:new Date().toISOString(), routes:{}, daily:{} };
     this.refreshDay();
   }
@@ -153,6 +153,9 @@ export class Metrics {
         st.settle(Math.max(st.credited,st.written-pipe));
       }
     }
+    // A request is idle once a whole IDLE_MS passes without a byte: a paused or stopped player that
+    // still holds its socket open, as opposed to one that is actually streaming.
+    for(const st of this.inflight)if(st.written!==st.seen){st.seen=st.written;st.last=now;}
     this.tickNo=(this.tickNo||0)+1;
     const tick=perf=>{
       const busy=perf.pending>0;perf.samples.push(mbps(perf.pending,elapsedMs));perf.pending=0;
@@ -184,7 +187,8 @@ export class Metrics {
     const st={born:this.clock(),written:0,credited:0,mark:null,stock:0,decided:false,closed:false,
       // Move this response's credited total to `target`, taking bytes back if it was over-credited.
       settle:(target,seconds=1)=>{const delta=target-st.credited;st.credited=target;if(delta)for(const p of [perf,total])spread(p,delta,seconds);}};
-    this.holding.add(st);
+    st.node=route.alias||id;st.routeId=id;st.playback=playback;st.bornAt=Date.now();st.last=st.bornAt;st.seen=0;
+    this.holding.add(st);this.inflight.add(st);
     if(playback){started=performance.now();this.ensureSampler();}
     // This callback runs once per network chunk on unlimited media streams. Keep it to plain
     // additions: Date construction, sorting and timer checks here noticeably reduce peak relay
@@ -194,7 +198,7 @@ export class Metrics {
       st.written+=amount;if(st.decided){st.credited+=amount;perf.pending+=amount;total.pending+=amount;}};
     let done=false,headersAt=0;
     const finish=(status=500,bytesOut=0,error=false)=>{
-      if(done)return;done=true;addBytes(bytesOut);
+      if(done)return;done=true;addBytes(bytesOut);this.inflight.delete(st);
       // Completed: the stock drained to the viewer. (An abandoned response is settled by clientAborted.)
       if(!st.aborted){st.settle(st.written);this.holding.delete(st);}
       s.lastStatus=status;if(error||status>=500)s.errors++;this.active.set(id,Math.max(0,(this.active.get(id)||1)-1));
@@ -217,16 +221,25 @@ export class Metrics {
   }
   snapshot(routes) {
     this.refreshDay();
-    const items=routes.map(r=>{const s=this.route(r);this.pruneViewers(s);const{viewers,...rest}=s;return{id:r.id,alias:r.alias,name:r.name,enabled:r.enabled,active:this.active.get(r.id||r.alias)||0,...rest,...summarizeViewers(viewers),...perfView(this.perf.get(r.id||r.alias)||newPerf()),quotaBytes:Number(r.monthlyQuotaGB||0)*1024**3,speedLimitMbps:Number(r.speedLimitMbps||0)}});
-    return { startedAt:this.store.data.metrics.startedAt, totalRequests:items.reduce((n,x)=>n+x.requests,0), totalBytes:items.reduce((n,x)=>n+x.bytesOut,0), active:items.reduce((n,x)=>n+x.active,0), running:routes.filter(r=>r.enabled).length, perf:perfView(this.totalPerf), nodes:items, daily:this.store.data.metrics.daily };
+    const {by}=this.connections();
+    const items=routes.map(r=>{const s=this.route(r);this.pruneViewers(s);const{viewers,...rest}=s;return{id:r.id,alias:r.alias,name:r.name,enabled:r.enabled,active:by.get(r.id||r.alias)?.active||0,idle:by.get(r.id||r.alias)?.idle||0,waiting:by.get(r.id||r.alias)?.waiting||0,...rest,...summarizeViewers(viewers),...perfView(this.perf.get(r.id||r.alias)||newPerf()),quotaBytes:Number(r.monthlyQuotaGB||0)*1024**3,speedLimitMbps:Number(r.speedLimitMbps||0)}});
+    return { startedAt:this.store.data.metrics.startedAt, totalRequests:items.reduce((n,x)=>n+x.requests,0), totalBytes:items.reduce((n,x)=>n+x.bytesOut,0), active:items.reduce((n,x)=>n+x.active,0), running:routes.filter(r=>r.enabled).length, perf:perfView(this.totalPerf), nodes:items, inflight:this.inflightList(), daily:this.store.data.metrics.daily };
   }
   // Counters for a deleted node are dead weight in memory and in every encrypted store write.
   drop(routeId){delete this.store.data.metrics.routes[routeId];this.active.delete(routeId);this.perf.delete(routeId)}
   retainOnly(routeIds){const keep=new Set(routeIds);for(const id of Object.keys(this.store.data.metrics.routes))if(!keep.has(id))this.drop(id)}
   subscribe(fn){this.listeners.add(fn);return()=>this.listeners.delete(fn)}
+  // In-flight requests split the way a viewer thinks of them: playback streams (and how many of those
+  // have gone quiet) versus API and image requests still being answered.
+  connections(now=Date.now()){const by=new Map(),total={active:0,idle:0,waiting:0};
+    for(const st of this.inflight){let c=by.get(st.routeId);if(!c){c={active:0,idle:0,waiting:0};by.set(st.routeId,c);}
+      const key=st.playback?'active':'waiting';c[key]++;total[key]++;if(st.playback&&now-st.last>=IDLE_MS){c.idle++;total.idle++;}}
+    return{by,total};}
+  // The longest-open requests, for the per-machine connection list (admin only, no addresses).
+  inflightList(limit=20,now=Date.now()){return[...this.inflight].sort((a,b)=>a.bornAt-b.bornAt).slice(0,limit).map(st=>({node:String(st.node),kind:st.playback?'stream':'request',ageSec:Math.round((now-st.bornAt)/1000),idleSec:Math.round((now-st.last)/1000),bytes:st.written}));}
   onTick(fn){this.tickListeners.add(fn);return()=>this.tickListeners.delete(fn)}
   // The few numbers a probe-style live display needs, cheap enough to send every second.
-  liveView(){const nodes=[];for(const [id,perf] of this.perf)nodes.push({id,currentMbps:perf.currentMbps,active:this.active.get(id)||0});
-    let active=0;for(const n of this.active.values())active+=n;return{totalMbps:this.totalPerf.currentMbps,active,nodes};}
+  liveView(){const {by,total}=this.connections(),nodes=[];for(const [id,perf] of this.perf){const c=by.get(id);nodes.push({id,currentMbps:perf.currentMbps,active:c?.active||0,idle:c?.idle||0,waiting:c?.waiting||0});}
+    return{totalMbps:this.totalPerf.currentMbps,...total,nodes};}
   emit(){for(const fn of this.listeners)fn()}
 }

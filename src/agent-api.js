@@ -106,7 +106,7 @@ const rate=v=>{const n=Number(v);return Number.isFinite(n)&&n>=0&&n<1e6?Math.rou
 const count=v=>{const n=Number(v);return Number.isSafeInteger(n)&&n>=0&&n<1e6?n:0};
 export function cleanLive(v){
   if(!v||typeof v!=='object'||Array.isArray(v))return null;const nodes=Array.isArray(v.nodes)?v.nodes.slice(0,200):[];
-  return{totalMbps:rate(v.totalMbps),active:count(v.active),nodes:nodes.filter(n=>n&&typeof n.id==='string'&&n.id.length<=80).map(n=>({id:n.id,currentMbps:rate(n.currentMbps),active:count(n.active)}))};
+  return{totalMbps:rate(v.totalMbps),active:count(v.active),idle:count(v.idle),waiting:count(v.waiting),nodes:nodes.filter(n=>n&&typeof n.id==='string'&&n.id.length<=80).map(n=>({id:n.id,currentMbps:rate(n.currentMbps),active:count(n.active)}))};
 }
 // A machine on the live channel reports its rate every second; its full check-in can stay slower.
 export const liveFresh=(agent,now=Date.now())=>Number(agent?.live?.at)>now-4000;

@@ -63,6 +63,8 @@ export function sanitizeRelay(value){
   return out;
 }
 
+// The machine's longest-open requests: node alias, kind and timings only, never an address.
+function cleanInflight(list){return (Array.isArray(list)?list.slice(0,20):[]).filter(x=>x&&typeof x==='object').map(x=>({node:cleanText(x.node,32),kind:x.kind==='stream'?'stream':'request',ageSec:counter(x.ageSec),idleSec:counter(x.idleSec),bytes:counter(x.bytes)}));}
 export function sanitizeTelemetry(value) {
   if(!value||typeof value!=='object'||Array.isArray(value))return null;
   const nodes=[];
@@ -72,7 +74,7 @@ export function sanitizeTelemetry(value) {
       id,alias:cleanText(item.alias,32),name:cleanText(item.name,80),
       requests:counter(item.requests),playbackRequests:counter(item.playbackRequests),errors:counter(item.errors),
       bytesIn:counter(item.bytesIn),bytesOut:counter(item.bytesOut),monthBytes:counter(item.monthBytes),
-      active:counter(item.active),month:/^\d{4}-\d{2}$/.test(String(item.month||''))?String(item.month):'',
+      active:counter(item.active),idle:counter(item.idle),waiting:counter(item.waiting),month:/^\d{4}-\d{2}$/.test(String(item.month||''))?String(item.month):'',
       distinctIps:counter(item.distinctIps),distinctDevices:counter(item.distinctDevices),viewers:cleanViewers(item.viewers),
       ...cleanPerf(item)
     });
@@ -83,7 +85,7 @@ export function sanitizeTelemetry(value) {
     if(/^\d{4}-\d{2}-\d{2}$/.test(day))daily[day]=counter(bytes);
   }
   return {
-    version:1,startedAt:cleanText(value.startedAt,40)||null,reportedAt:new Date().toISOString(),nodes,daily,relay:sanitizeRelay(value.relay),
+    version:1,startedAt:cleanText(value.startedAt,40)||null,reportedAt:new Date().toISOString(),nodes,daily,relay:sanitizeRelay(value.relay),inflight:cleanInflight(value.inflight),
     // Older agents send no perf block; their machine then shows zeros rather than a guess.
     perf:value.perf?cleanPerf(value.perf):mergePerf(nodes),
     totalRequests:nodes.reduce((sum,node)=>sum+node.requests,0),
@@ -92,12 +94,14 @@ export function sanitizeTelemetry(value) {
     bytesIn:nodes.reduce((sum,node)=>sum+node.bytesIn,0),
     totalBytes:nodes.reduce((sum,node)=>sum+node.bytesOut,0),
     monthBytes:nodes.reduce((sum,node)=>sum+node.monthBytes,0),
-    active:nodes.reduce((sum,node)=>sum+node.active,0)
+    active:nodes.reduce((sum,node)=>sum+node.active,0),
+    idle:nodes.reduce((sum,node)=>sum+node.idle,0),
+    waiting:nodes.reduce((sum,node)=>sum+node.waiting,0)
   };
 }
 
 export function telemetryFromMetrics(snapshot, relay=null) {
-  return sanitizeTelemetry({version:1,startedAt:snapshot?.startedAt,nodes:snapshot?.nodes,daily:snapshot?.daily,perf:snapshot?.perf,relay})||sanitizeTelemetry({nodes:[],daily:{}});
+  return sanitizeTelemetry({version:1,startedAt:snapshot?.startedAt,nodes:snapshot?.nodes,daily:snapshot?.daily,perf:snapshot?.perf,inflight:snapshot?.inflight,relay})||sanitizeTelemetry({nodes:[],daily:{}});
 }
 
 export function aggregateTelemetry(items) {
