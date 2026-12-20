@@ -201,9 +201,9 @@ function withLive(machine,agent){const live=newerLive(agent);if(!live||!machine.
     nodes:(machine.telemetry.nodes||[]).map(n=>rates.has(n.id)?{...n,currentMbps:rates.get(n.id).currentMbps,active:rates.get(n.id).active}:{...n,currentMbps:0})}};}
 function liveRates(){
   const machinesOut={},nodesOut={};let total=0,active=0,idle=0,waiting=0;
-  const add=(id,mbps,nodes,src)=>{const own={},conns=Number(src?.active)||0,quiet=Number(src?.idle)||0,busy=Number(src?.waiting)||0;mbps=Number(mbps)||0;total+=mbps;active+=conns;idle+=quiet;waiting+=busy;
-    for(const n of nodes||[]){const v=Number(n.currentMbps)||0;own[n.id]=v;nodesOut[n.id]=Math.round(((nodesOut[n.id]||0)+v)*10)/10;}
-    machinesOut[id]={mbps,active:conns,idle:quiet,waiting:busy,nodes:own};};
+  const add=(id,mbps,nodes,src)=>{const own={},links={},conns=Number(src?.active)||0,quiet=Number(src?.idle)||0,busy=Number(src?.waiting)||0;mbps=Number(mbps)||0;total+=mbps;active+=conns;idle+=quiet;waiting+=busy;
+    for(const n of nodes||[]){const v=Number(n.currentMbps)||0;own[n.id]=v;links[n.id]=Number(n.active)||0;nodesOut[n.id]=Math.round(((nodesOut[n.id]||0)+v)*10)/10;}
+    machinesOut[id]={mbps,active:conns,idle:quiet,waiting:busy,nodes:own,links};};
   const localRecord=store.data.agents.find(agent=>agent.id===LOCAL_AGENT_ID)||{id:LOCAL_AGENT_ID},local=agentView(localRecord);
   if(local.status==='online'&&local.proxyHealthy){const v=metrics.liveView();add(LOCAL_AGENT_ID,v.totalMbps,v.nodes,v);}
   for(const agent of store.data.agents){if(agent.id===LOCAL_AGENT_ID||remoteAgentStatus(agent)!=='online'||agent.proxyHealthy!==true)continue;
@@ -313,7 +313,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   if (req.method === 'GET' && rel === '/icon-libraries') return json(res,200,{libraries:iconLibraries()});
   if (req.method === 'PUT' && rel === '/icon-libraries') {const b=await body(req),urls=[...new Set((Array.isArray(b.urls)?b.urls:[]).map(normalizeLibraryUrl))].filter(u=>!iconLibraries().some(l=>!l.custom&&l.url===u));if(urls.length>MAX_CUSTOM_LIBRARIES)return json(res,400,{error:`最多添加 ${MAX_CUSTOM_LIBRARIES} 个图标库`});store.data.settings.iconLibraries=urls;store.save();return json(res,200,{libraries:iconLibraries()});}
   const libMatch=req.method==='GET'&&rel.match(/^\/icon-libraries\/([a-z0-9]{1,12})$/);
-  if (libMatch) {const lib=iconLibraries().find(l=>l.id===libMatch[1]);if(!lib)return json(res,404,{error:'not found'});const v=await nodeIcons.library(lib);return json(res,200,{id:lib.id,name:v.name||lib.name,icons:v.icons.map(i=>i.name)});}
+  if (libMatch) {const lib=iconLibraries().find(l=>l.id===libMatch[1]);if(!lib)return json(res,404,{error:'not found'});const v=await nodeIcons.library(lib);nodeIcons.warm(lib);return json(res,200,{id:lib.id,name:v.name||lib.name,icons:v.icons.map(i=>i.name)});}
   if (req.method === 'POST' && rel === '/node-icons') {const b=await body(req);let icon;if(typeof b.url==='string'&&b.url.trim())icon=await nodeIcons.saveUrl(b.url.trim());else{const lib=iconLibraries().find(l=>l.id===String(b.library||''));if(!lib)return json(res,404,{error:'图标库不存在'});icon=await nodeIcons.save(lib,Number(b.index));}return json(res,201,{icon});}
   if (req.method === 'GET' && rel === '/routes') return json(res,200,{routes:store.data.routes.map(publicRoute).sort((a,b)=>a.sortOrder-b.sortOrder||Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name))});
   // Sort is stable, so machines that never got an explicit order keep their registration order.

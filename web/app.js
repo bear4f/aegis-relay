@@ -496,6 +496,7 @@ function buildLinks(allRoutes,allStations){
   }
   layoutLinks();
 }
+const LINK_HOLD_MS=12_000;
 function updateLinks(routes,stations,info){
   const reports=new Map();
   for(const m of stations){
@@ -516,12 +517,17 @@ function updateLinks(routes,stations,info){
   for(const e of mapState.edges){
     const {ok,nodes}=reports.get(e.to);
     const off=mapState.buttons.get(e.from).classList.contains('off');
-    const v=off||!ok?0:nodes.get(e.from)?.currentMbps||0;
+    const n=off||!ok?null:nodes.get(e.from),v=n?.currentMbps||0,now=Date.now();
     e.group.classList.toggle('bad',!ok);
     e.group.classList.toggle('off',off);
-    // Width follows the live rate on that link; an idle link stays thin and light.
-    e.path.style.strokeWidth=off||!ok?'1.5':Math.min(4,1.8+v/20).toFixed(2);
-    e.path.style.opacity=ok&&!off&&!v?'.45':'.95';
+    // A player that has filled its buffer pauses downloading for seconds at a time, so the rate alone
+    // makes a link blink while someone is watching. A link stays lit while it has a connection and for
+    // a short hold after its last traffic; width still follows the rate.
+    if(n&&(v>0||Number(n.active)>0))e.busyAt=now;
+    const busy=!!n&&now-(e.busyAt||0)<LINK_HOLD_MS;
+    e.group.classList.toggle('busy',busy);
+    e.path.style.strokeWidth=off||!ok?'1.5':busy?Math.min(4,2.4+v/25).toFixed(2):'1.5';
+    e.path.style.opacity=off||!ok||busy?'.95':'.4';
   }
 }
 
@@ -952,7 +958,6 @@ function inflightList(list){
 }
 function renderAgents(){
   const labels={online:'在线',stale:'连接延迟',offline:'失联',revoked:'已撤销'};
-  write($('#panel-build'),state.panelBuild?String(state.panelBuild).slice(0,7):'');
   // Re-rendering after a save or a sync poll keeps whichever sections the admin had open.
   const opened=new Set($$('#agent-grid details[open]').map(d=>d.closest('.agent-card')?.dataset.id+'|'+d.className));
   $('#agent-grid').innerHTML=state.agents.map(a=>{const change=a.domainChange,working=change&&['pending','applying'].includes(change.state),failed=change?.state==='failed',local=a.transport==='loopback',isIp=a.proxyMode==='ip',inputDomain=working||failed?(change.mode==='ip'?'':change.desiredDomain):(isIp?'':a.domain),targetLabel=change?(change.mode==='ip'?'IP 反代':change.desiredDomain||''):'',status=change?`<div class="node-test show"><span class="${failed?'bad':working?'warn':'good'}">●</span>&nbsp;${escapeHtml(change.message||'')}${targetLabel&&targetLabel!==a.domain?` · 目标 ${escapeHtml(targetLabel)}`:''}</div>`:'';const probeVer=local?state.panelVersion:(a.agentVersion||''),probeBuild=local?state.panelBuild:(a.agentBuild||''),probeCurrent=local||(!!state.panelVersion&&probeVer===state.panelVersion&&(!state.panelBuild||probeBuild===state.panelBuild));const sync=working?(change.mode==='ip'?'正在切换 IP 反代':'正在配置域名'):!a.inSync?'等待同步':a.applyState!=='active'?'等待配置':'';const where=isIp?('IP 反代'+(a.domain?' · '+a.domain:'')):(a.domain||'尚未设置域名');return`<article class="node-card agent-card" data-id="${escapeHtml(a.id)}" data-status="${escapeHtml(a.status)}"><div class="node-card-head"><span class="drag-handle" title="拖动调整机器顺序" draggable="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><h3><label class="agent-name-wrap" title="直接修改名称，在设置里点「保存」后生效"><input class="agent-name" value="${escapeHtml(a.name||'')}" maxlength="80" aria-label="机器名称"><svg class="edit-hint" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></label></h3><span class="agent-state${a.status==='online'&&!sync?'':' warn'}" title="${a.lastSeen?'最近回执 '+fmtDateTime(a.lastSeen):'尚未连接'}">${labels[a.status]||'失联'}${sync?' · '+sync:''}</span><span class="agent-ver${!local&&probeVer&&!probeCurrent?' up':''}" title="${probeBuild?'代码指纹 '+escapeHtml(probeBuild):'未上报代码指纹'}">${local?'面板本机':probeVer?`v${escapeHtml(probeVer)} ${probeCurrent?'最新':'可更新'}`:'版本未知'}</span></div><span class="agent-where">${escapeHtml(where)}</span>${agentStats(a)}${agentNodes(a)}${inflightList(a.telemetry?.inflight)}<details class="agent-settings"><summary>设置</summary><div class="agent-editor"><label>代理域名<div class="agent-domain-row"><input class="agent-domain" value="${escapeHtml(inputDomain||'')}" placeholder="${local?'emby.example.com':'留空＝用本机 IP 反代'}" ${working?'disabled':''}><button type="button" class="btn ghost switch-domain" ${working?'disabled':''}>切换代理域名</button></div><small>${local?'自动配置 Nginx 与证书，须与面板域名不同；只做管理可留空。':'填域名走 HTTPS，留空用本机 IP 走 HTTP。'}</small></label><label>机器总带宽 Mbps<input class="agent-bandwidth" type="number" min="0" max="100000" value="${a.bandwidthMbps||''}" placeholder="0 = 不限"><small>所有节点共用的出口上限，建议填实际带宽的九成。</small></label><details class="agent-routes"><summary>部署节点<span class="routes-count">已选 ${a.routeIds.length} / ${state.routes.length}</span></summary>${state.routes.length?`<div class="route-tools"><button type="button" class="route-bulk route-all">全选</button><button type="button" class="route-bulk route-none">全不选</button>${state.routes.length>8?'<input class="agent-route-search" placeholder="搜索节点">':''}</div>`:''}<div class="agent-route-list">${state.routes.map(r=>`<label class="${a.routeIds.includes(r.id)?'checked':''}" data-search="${escapeHtml((r.name+' '+r.alias).toLowerCase())}"><input type="checkbox" data-route-id="${r.id}" ${a.routeIds.includes(r.id)?'checked':''}><span><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/</small></span></label>`).join('')||'<small>请先创建 Emby 节点</small>'}</div></details><div class="node-actions"><button class="btn primary save-agent">保存名称、带宽与节点</button>${a.canDelete?'<button class="btn ghost danger delete-agent">从面板删除</button>':''}</div></div></details>${status||a.error?status||`<div class="node-test show"><span class="bad">●</span>&nbsp;${escapeHtml(a.error)}</div>`:''}${!local&&a.agentVersion&&state.panelVersion&&!probeCurrent?`<div class="node-test show"><span class="warn">●</span>&nbsp;${a.agentVersion!==state.panelVersion?`代理程序 ${escapeHtml(a.agentVersion)} 落后于面板 ${escapeHtml(state.panelVersion)}`:'面板已更新，这台机器的代理程序还是旧代码'}，在该机器执行 <code>sudo aegis-relay-agent update</code></div>`:''}</article>`}).join('')||'<div class="empty-state"><h3>还没有代理机器</h3><p>生成一次性安装指令，机器注册后自动出现</p><button class="btn primary open-agent">添加机器</button></div>';
@@ -1119,7 +1124,7 @@ const picker={libs:[],lib:'',icons:[]};
 function drawerRoute(){return state.routes.find(r=>r.id===state.editing)||{id:'',enabled:true}}
 function paintDrawerIcon(){const r=drawerRoute();$('#node-icon-preview').innerHTML=`<span class="line-badge" style="${lineStyle(r)}">${markInner(r,state.drawerIcon)}</span>`;$('#clear-icon').hidden=!state.drawerIcon}
 async function openIconPicker(){
-  setValue('#icon-search',value('#name').trim());
+  picker.guesses=[value('#name').trim(),value('#alias').trim()].filter(Boolean);setValue('#icon-search',picker.guesses[0]||'');
   $('#icon-modal').classList.remove('hidden');
   try{const d=await call('/icon-libraries');picker.libs=d.libraries||[];if(!picker.libs.some(l=>l.id===picker.lib))picker.lib=picker.libs[0]?.id||'';
     $('#icon-lib').innerHTML=picker.libs.map(l=>`<option value="${escapeHtml(l.id)}">${escapeHtml(l.name||new URL(l.url).pathname.split('/').pop())}</option>`).join('');$('#icon-lib').value=picker.lib;
@@ -1128,17 +1133,46 @@ async function openIconPicker(){
 async function loadIconLibrary(id){
   picker.lib=id;picker.icons=[];
   const grid=$('#icon-grid');grid.innerHTML='<div class="empty-state"><p>正在加载图标库…</p></div>';
-  try{const d=await call(`/icon-libraries/${encodeURIComponent(id)}`);if(picker.lib!==id)return;picker.icons=d.icons||[];const opt=$('#icon-lib').querySelector(`option[value="${CSS.escape(id)}"]`);if(opt&&d.name)opt.textContent=d.name;renderIconGrid()}
+  try{const d=await call(`/icon-libraries/${encodeURIComponent(id)}`);if(picker.lib!==id)return;picker.icons=d.icons||[];guessIconSearch();const opt=$('#icon-lib').querySelector(`option[value="${CSS.escape(id)}"]`);if(opt&&d.name)opt.textContent=d.name;renderIconGrid()}
   catch(e){if(picker.lib===id)grid.innerHTML=`<div class="empty-state"><p>${escapeHtml(e.message)}</p></div>`}
+}
+// Library names are mostly English while node names are often Chinese, so when the name finds
+// nothing the client path (e.g. magpie) is tried before falling back to the whole library.
+// Best matches first: exact, then names starting with the query, then a word inside the name
+// starting with it (so 「UH」 lists UHD before shouhou), then any other containment.
+const iconScore=(q,key)=>key===q?0:key.startsWith(q)?1:new RegExp('(^|[^a-z0-9])'+q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).test(key)?2:key.includes(q)?3:key.length>=2&&q.includes(key)?4:9;
+const iconHits=(q,all)=>q?all.map(x=>({...x,score:iconScore(q,x.key)})).filter(x=>x.score<9).sort((a,b)=>a.score-b.score||a.key.length-b.key.length):[];
+function guessIconSearch(){
+  const current=value('#icon-search').trim();if(current&&!(picker.guesses||[]).includes(current))return;
+  const all=picker.icons.map(name=>({key:String(name).toLowerCase()})),hit=(picker.guesses||[]).find(g=>iconHits(g.toLowerCase(),all).length);
+  if(hit)setValue('#icon-search',hit);
 }
 function renderIconGrid(){
   const q=value('#icon-search').trim().toLowerCase(),all=picker.icons.map((name,i)=>({name,i,key:String(name).toLowerCase()}));
-  const hits=q?all.filter(x=>x.key.includes(q)||(x.key.length>=2&&q.includes(x.key))):[];
+  const hits=iconHits(q,all);
   const list=(q&&hits.length?hits:all).slice(0,360);
-  $('#icon-grid').innerHTML=list.map(x=>`<button type="button" data-i="${x.i}" class="${q&&hits.length?'match':''}" title="${escapeHtml(x.name)}"><img src="${escapeHtml(`${base}/icon-libraries/${encodeURIComponent(picker.lib)}/${x.i}`)}" alt="" loading="lazy"><span>${escapeHtml(x.name)}</span></button>`).join('')||'<div class="empty-state"><p>这个图标库是空的</p></div>';
+  $('#icon-grid').innerHTML=list.map(x=>`<button type="button" data-i="${x.i}" class="${q&&hits.length?'match':''}" title="${escapeHtml(x.name)}"><img data-src="${escapeHtml(`${base}/icon-libraries/${encodeURIComponent(picker.lib)}/${x.i}`)}" alt=""><span>${escapeHtml(x.name)}</span></button>`).join('')||'<div class="empty-state"><p>这个图标库是空的</p></div>';
+  watchThumbs();
+}
+// Thumbnails come through the panel, which fetches them from GitHub. Load only what is on screen,
+// a few at a time, so opening a 600-icon library does not fire hundreds of requests at once.
+const thumbs={queue:[],active:0,observer:null,gen:0};
+function watchThumbs(){
+  thumbs.observer?.disconnect();thumbs.queue=[];const gen=++thumbs.gen;
+  thumbs.observer=new IntersectionObserver(entries=>{for(const e of entries)if(e.isIntersecting){thumbs.observer.unobserve(e.target);thumbs.queue.push(e.target)}pumpThumbs(gen)},{root:$('#icon-grid'),rootMargin:'160px 0px'});
+  $$('#icon-grid img[data-src]').forEach(img=>thumbs.observer.observe(img));
+}
+function pumpThumbs(gen){
+  while(gen===thumbs.gen&&thumbs.active<8&&thumbs.queue.length){
+    const img=thumbs.queue.shift();if(!img.isConnected)continue;thumbs.active++;
+    const done=()=>{thumbs.active--;pumpThumbs(thumbs.gen)};
+    img.onload=done;
+    img.onerror=async()=>{done();const tile=img.closest('button');tile?.classList.add('failed');try{const r=await fetch(img.dataset.src,{credentials:'same-origin'});const d=await r.json().catch(()=>({}));if(tile)tile.title=`${tile.title}\n加载失败：${d.error||'HTTP '+r.status}`}catch{}};
+    img.src=img.dataset.src;
+  }
 }
 $('#icon-grid').onclick=async e=>{const b=e.target.closest('button[data-i]');if(!b)return;b.disabled=true;try{const d=await call('/node-icons',{method:'POST',body:JSON.stringify({library:picker.lib,index:Number(b.dataset.i)})});state.drawerIcon=d.icon;paintDrawerIcon();$('#icon-modal').classList.add('hidden');toast('图标已选好，保存节点后生效')}catch(err){toast(err.message,true)}finally{b.disabled=false}};
-$('#icon-search').oninput=renderIconGrid;
+let iconSearchTimer;$('#icon-search').oninput=()=>{clearTimeout(iconSearchTimer);iconSearchTimer=setTimeout(renderIconGrid,250)};
 $('#icon-lib').onchange=()=>loadIconLibrary(value('#icon-lib'));
 $('#pick-icon').onclick=openIconPicker;
 $('#clear-icon').onclick=()=>{state.drawerIcon='';paintDrawerIcon()};
@@ -1173,7 +1207,7 @@ function mergeLive(data){
   const live=state.live;if(!data||!live)return;
   for(const m of data.machines||[]){const r=live.machines?.[m.id];if(!r||!m.telemetry)continue;
     m.telemetry.perf={...(m.telemetry.perf||{}),currentMbps:r.mbps};if(r.active!==undefined){m.telemetry.active=r.active;m.telemetry.idle=r.idle||0;m.telemetry.waiting=r.waiting||0;}
-    for(const n of m.telemetry.nodes||[])if(n.id in (r.nodes||{}))n.currentMbps=r.nodes[n.id];}
+    for(const n of m.telemetry.nodes||[]){if(n.id in (r.nodes||{}))n.currentMbps=r.nodes[n.id];if(n.id in (r.links||{}))n.active=r.links[n.id];}}
   for(const n of data.nodes||[])n.currentMbps=live.nodes?.[n.id]||0;
 }
 function applyLive(live){
