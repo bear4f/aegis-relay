@@ -46,6 +46,8 @@ trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 curl -fsSL "https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz" -o "$TMP_DIR/source.tar.gz"
 mkdir -p "$TMP_DIR/source" "$INSTALL_DIR"
 tar -xzf "$TMP_DIR/source.tar.gz" -C "$TMP_DIR/source" --strip-components=1
+# GitHub archives carry their commit id in the tar header; remember it so the panel can tell whether a newer one exists.
+SOURCE_COMMIT=$(gzip -dc "$TMP_DIR/source.tar.gz" 2>/dev/null | head -c 4096 | tr -d '\000' | sed -n 's/.*comment=\([0-9a-f]\{40\}\).*/\1/p' | head -n1 || true)
 cp -a "$TMP_DIR/source/." "$INSTALL_DIR/"
 cd "$INSTALL_DIR"
 
@@ -98,6 +100,35 @@ EOF
   systemctl enable --now aegis-relay-domain.path
 fi
 
+# Panel-triggered updates: the panel drops an id-only request file; this unit runs the official update.
+if command -v systemctl >/dev/null 2>&1; then
+  chmod 0755 scripts/host-panel-update.sh
+  cat > /etc/systemd/system/aegis-relay-update.service <<EOF
+[Unit]
+Description=AegisRelay panel update requested from the panel
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=1800
+ExecStart=/bin/sh $INSTALL_DIR/scripts/host-panel-update.sh
+EOF
+  cat > /etc/systemd/system/aegis-relay-update.path <<EOF
+[Unit]
+Description=Watch AegisRelay panel update requests
+
+[Path]
+PathExists=$INSTALL_DIR/data/host-panel-update-request.json
+Unit=aegis-relay-update.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now aegis-relay-update.path
+  printf '1\n' > data/host-panel-update-ready; chmod 644 data/host-panel-update-ready
+fi
+[ -n "$SOURCE_COMMIT" ] && { printf '%s\n' "$SOURCE_COMMIT" > data/panel-commit; chmod 644 data/panel-commit; } || true
 PUBLIC_IP=$(curl -4fsS --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
 ADMIN_SLUG=$(sed -n 's/^ADMIN_PATH=//p' .env | head -n1)
 if [ "$FIRST_INSTALL" -eq 1 ]; then
