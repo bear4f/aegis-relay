@@ -54,9 +54,9 @@ test('playback quality: TTFB percentiles, live rate, sustained peak and per-stre
   let node=metrics.snapshot([route]).nodes[0];
   assert.equal(node.ttfbSamples,1);assert.ok(node.ttfbP50>=15&&node.ttfbP50<1000,`ttfb ${node.ttfbP50}`);
   assert.equal(node.currentMbps,16.8);assert.equal(node.peakMbps,16.8);assert.ok(node.peakAt>0);
-  now+=1000;metrics.sample(1000); // idle second: current drops, peak stays
+  now+=1000;metrics.sample(1000); // idle second: the 3-second average eases down, peak stays
   node=metrics.snapshot([route]).nodes[0];
-  assert.equal(node.currentMbps,0);assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
+  assert.equal(node.currentMbps,11.2);assert.equal(node.peakMbps,16.8);assert.equal(metrics.sampler!==null,true,'still active stream keeps sampling');
   await new Promise(r=>setTimeout(r,1010));
   done(206,0);
   node=metrics.snapshot([route]).nodes[0];

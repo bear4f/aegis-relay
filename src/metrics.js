@@ -49,7 +49,7 @@ function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], firs
 // later bytes count as written. The stock is credited if the response completes and dropped if it is
 // abandoned. Measured stocks teach the machine's pipe size, used for responses not yet measured.
 // Traffic totals always count every byte.
-const PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024;
+const CURRENT_WINDOW = 3, PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024;
 // Book `bytes` (negative takes back) over the last `seconds` of a perf. A response's provisional
 // credit lands in the seconds it was running, so its true-up re-levels those seconds: their total
 // plus the correction is shared evenly between them and the second now accumulating. That keeps a
@@ -157,7 +157,9 @@ export class Metrics {
     const tick=perf=>{
       const busy=perf.pending>0;perf.samples.push(mbps(perf.pending,elapsedMs));perf.pending=0;
       if(perf.samples.length>SAMPLES_KEEP)perf.samples.shift();
-      perf.currentMbps=perf.samples.at(-1);
+      // Players fetch in bursts (fill the buffer, pause, fill again), so a single second swings between
+      // full line speed and zero; like the players themselves, show the average of the last few seconds.
+      {const list=perf.samples.slice(-CURRENT_WINDOW);perf.currentMbps=Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;}
       const peakAt=end=>{const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end);return Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;};
       // The peak looks PEAK_LAG seconds back: by then the responses of those seconds have been
       // measured and their provisional credit trued up, so a guess can never become the record.
