@@ -41,6 +41,24 @@ function cleanViewers(list){
   return out;
 }
 
+// A heartbeat over the panel's 256 KiB body limit is refused (413) and the machine drifts to 失联.
+// Keep the most recent viewer rows across all nodes within a fixed budget; distinct counts are unaffected.
+const VIEWER_TOTAL_CAP=400;
+function capViewers(nodes){
+  const all=nodes.flatMap(n=>n.viewers);if(all.length<=VIEWER_TOTAL_CAP)return;
+  const keep=new Set(all.sort((a,b)=>b.lastSeen-a.lastSeen).slice(0,VIEWER_TOTAL_CAP));
+  for(const n of nodes)n.viewers=n.viewers.filter(v=>keep.has(v));
+}
+const POOL_KEYS=['active','free','queued'];
+const RELAY_KEYS=['loopP99Ms','loopMaxMs','rssMB','heapUsedMB','heapLimitMB','externalMB','imageCacheMB','probationHeaders','staleRetries','sameRetries','resumeAttempts','resumeExhausted','pipelineStalls','drainTimeouts','circuitOpens','runtimeKeys','warmOrigins','warmActive'];
+const num=value=>{const n=Number(value);return Number.isFinite(n)&&n>=0?Math.min(MAX_COUNTER,Math.round(n*10)/10):0;};
+export function sanitizeRelay(value){
+  if(!value||typeof value!=='object'||Array.isArray(value))return null;
+  const out={};for(const k of RELAY_KEYS)out[k]=num(value[k]);
+  for(const pool of ['api','media']){out[pool]={};for(const k of POOL_KEYS)out[pool][k]=num(value[pool]?.[k]);}
+  return out;
+}
+
 export function sanitizeTelemetry(value) {
   if(!value||typeof value!=='object'||Array.isArray(value))return null;
   const nodes=[];
@@ -55,12 +73,13 @@ export function sanitizeTelemetry(value) {
       ...cleanPerf(item)
     });
   }
+  capViewers(nodes);
   const daily={};
   for(const [day,bytes] of Object.entries(value.daily&&typeof value.daily==='object'&&!Array.isArray(value.daily)?value.daily:{}).sort().slice(-31)){
     if(/^\d{4}-\d{2}-\d{2}$/.test(day))daily[day]=counter(bytes);
   }
   return {
-    version:1,startedAt:cleanText(value.startedAt,40)||null,reportedAt:new Date().toISOString(),nodes,daily,
+    version:1,startedAt:cleanText(value.startedAt,40)||null,reportedAt:new Date().toISOString(),nodes,daily,relay:sanitizeRelay(value.relay),
     // Older agents send no perf block; their machine then shows zeros rather than a guess.
     perf:value.perf?cleanPerf(value.perf):mergePerf(nodes),
     totalRequests:nodes.reduce((sum,node)=>sum+node.requests,0),
@@ -73,8 +92,8 @@ export function sanitizeTelemetry(value) {
   };
 }
 
-export function telemetryFromMetrics(snapshot) {
-  return sanitizeTelemetry({version:1,startedAt:snapshot?.startedAt,nodes:snapshot?.nodes,daily:snapshot?.daily,perf:snapshot?.perf})||sanitizeTelemetry({nodes:[],daily:{}});
+export function telemetryFromMetrics(snapshot, relay=null) {
+  return sanitizeTelemetry({version:1,startedAt:snapshot?.startedAt,nodes:snapshot?.nodes,daily:snapshot?.daily,perf:snapshot?.perf,relay})||sanitizeTelemetry({nodes:[],daily:{}});
 }
 
 export function aggregateTelemetry(items) {
@@ -104,4 +123,21 @@ export function nodeCounters(nodeId, machines, month=new Date().toISOString().sl
     bytesIn:sum('bytesIn'),bytesOut:sum('bytesOut'),
     monthBytes:counter(reports.reduce((n,x)=>n+(!x.month||x.month===month?counter(x.monthBytes):0),0))
   };
+}
+
+// One row per configured node for the dashboard and traffic page. It starts from every route, not from
+// the panel host's own proxy: a panel that only manages remote machines serves no node itself, and
+// building the list from its local counters left every node missing, so the whole page read zero.
+// Counters and quality come from all machines' reports; live connections only from healthy machines.
+export function dashboardNodes(routes, localNodes, machines, channels=()=>({distinctIps:0,distinctDevices:0,suspicious:false})){
+  const local=new Map((Array.isArray(localNodes)?localNodes:[]).map(n=>[n.id,n])),list=Array.isArray(machines)?machines:[];
+  const healthy=list.filter(m=>m?.status==='online'&&m?.proxyHealthy===true);
+  const reportsFor=(ms,id)=>ms.flatMap(m=>(m?.telemetry?.nodes||[]).filter(x=>x?.id===id));
+  return (Array.isArray(routes)?routes:[]).map(r=>{
+    const base=local.get(r.id)||{id:r.id,alias:r.alias,name:r.name,enabled:r.enabled!==false,lastRequest:null,lastStatus:null,quotaBytes:Number(r.monthlyQuotaGB||0)*1024**3,speedLimitMbps:Number(r.speedLimitMbps||0)};
+    const b=channels(r)||{};
+    return {...base,...nodeCounters(r.id,list),...mergePerf(reportsFor(list,r.id)),
+      active:reportsFor(healthy,r.id).reduce((n,x)=>n+counter(x.active),0),
+      distinctIps:counter(b.distinctIps),distinctDevices:counter(b.distinctDevices),accessAlertThreshold:Number(r.accessAlertThreshold||0),suspicious:!!b.suspicious};
+  });
 }

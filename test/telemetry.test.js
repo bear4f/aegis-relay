@@ -46,3 +46,18 @@ test('traffic page counters add up every machine that serves the node, not just 
   assert.deepEqual(nodeCounters('a', machines, '2026-12'), { requests: 45, playbackRequests: 6, errors: 1, bytesIn: 12, bytesOut: 450, monthBytes: 280 });
   assert.deepEqual(nodeCounters('missing', machines, '2026-12'), { requests: 0, playbackRequests: 0, errors: 0, bytesIn: 0, bytesOut: 0, monthBytes: 0 });
 });
+
+test('dashboard lists every configured node even when the panel host serves none of them', async () => {
+  const { dashboardNodes } = await import('../src/telemetry.js');
+  const routes = [{ id: 'a', alias: 'magpie', name: '喜鹊', enabled: true, monthlyQuotaGB: 1 }, { id: 'b', alias: 'uhd', name: 'UHD', enabled: true }];
+  const month = new Date().toISOString().slice(0, 7);
+  const machines = [
+    { status: 'online', proxyHealthy: true, telemetry: { nodes: [{ id: 'a', requests: 12, bytesOut: 900, month, monthBytes: 900, active: 2, ttfbP50: 300, ttfbSamples: 4 }] } },
+    { status: 'offline', proxyHealthy: false, telemetry: { nodes: [{ id: 'a', requests: 3, bytesOut: 100, month, monthBytes: 100, active: 5 }] } },
+  ];
+  const [a, b] = dashboardNodes(routes, [], machines);
+  assert.equal(a.id, 'a'); assert.equal(a.requests, 15); assert.equal(a.bytesOut, 1000); assert.equal(a.monthBytes, 1000);
+  assert.equal(a.active, 2, 'live connections only from healthy machines');
+  assert.equal(a.quotaBytes, 1024 ** 3); assert.equal(a.ttfbP50, 300);
+  assert.equal(b.id, 'b'); assert.equal(b.requests, 0);
+});
