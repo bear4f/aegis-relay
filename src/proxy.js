@@ -611,7 +611,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
     // sockets and memory until the process fell over.
     // A viewer leaving during a retry backoff or before upstream headers used to skip the metric close,
     // leaving the node's live-connection count stuck one higher for the life of the process.
-    const releaseClient=()=>{ if(clientGone||res.writableFinished)return; clientGone=true; clearTimeout(retryTimer); if(activeUp&&!activeUp.destroyed)activeUp.destroy(); if(!finished){finished=true;metricDone?.(499,0,false);} };
+    const releaseClient=()=>{ if(clientGone||res.writableFinished)return; clientGone=true; clearTimeout(retryTimer); metricDone?.clientAborted?.(); if(activeUp&&!activeUp.destroyed)activeUp.destroy(); if(!finished){finished=true;metricDone?.(499,0,false);} };
     res.on('close',releaseClient);
     res.on('error',()=>{});
     req.on('error',()=>{});
