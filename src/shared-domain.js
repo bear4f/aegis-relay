@@ -1,4 +1,4 @@
-// One public name served by several machines, primary/backup. The panel owns the Cloudflare A record
+// A public name served by several machines, primary/backup. The panel owns the Cloudflare A record
 // (DNS only, short TTL) and the certificate; every member machine serves the name with that same
 // certificate. The record points at the first machine in the admin's order that answers for the name
 // and still has room, so a dead primary is replaced and a saturated one stops taking new viewers.
@@ -8,10 +8,11 @@ import https from 'node:https';
 import net from 'node:net';
 import { Cloudflare, RECORD_COMMENT } from './cloudflare.js';
 import { issueCertificate, LETS_ENCRYPT, newAccountKey } from './acme.js';
-import { isPrivateIP } from './security.js';
+import { isPrivateIP, randomToken } from './security.js';
+import { SHARED_MULTI_CAPABILITY } from './agent-config.js';
 import { LOCAL_AGENT_ID, normalizeAgentDomain, remoteAgentStatus, routeIdsForAgent } from './agent-registry.js';
 
-export const SHARED_CAPABILITY='shared-domain-v1';
+export const SHARED_CAPABILITY='shared-domain-v1',MAX_SHARED_DOMAINS=10;
 export const TICK_MS=10_000,FULL_AFTER_MS=60_000,CLEAR_AFTER_MS=180_000,RETURN_AFTER_MS=180_000;
 const DNS_TTL=60,FAILS_TO_DOWN=2,DNS_REFRESH_MS=10*60_000,CERT_RETRY_MS=[10*60_000,30*60_000,60*60_000,6*60*60_000];
 const NAME=/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
@@ -46,34 +47,46 @@ export function probeEntry(ip,domain,{ca,port=443,timeout=5000}={}){
 }
 
 export class SharedDomain{
-  constructor({store,load=()=>null,panelHost=()=>'',cloudflare=token=>new Cloudflare(token),issue=issueCertificate,probe=probeEntry,resolve=host=>dns.resolve4(host),directory=LETS_ENCRYPT,now=()=>Date.now()}){
-    Object.assign(this,{store,load,panelHost,cloudflare,issue,probe,resolve,directory,now});
+  constructor({id,store,load=()=>null,panelHost=()=>'',cloudflare=token=>new Cloudflare(token),issue=issueCertificate,probe=probeEntry,resolve=host=>dns.resolve4(host),directory=LETS_ENCRYPT,now=()=>Date.now()}){
+    Object.assign(this,{id,store,load,panelHost,cloudflare,issue,probe,resolve,directory,now});
     this.live=new Map();this.ticking=false;this.issuing=false;this.dnsError='';this.dnsAt=0;
   }
-  get data(){return this.store.data.sharedDomain||null}
+  get all(){return this.store.data.sharedDomains}
+  get data(){return this.all.find(item=>item.id===this.id)||null}
+  replace(value){const list=this.all,at=list.findIndex(item=>item.id===this.id);if(!value){if(at>=0)list.splice(at,1)}else if(at>=0)list[at]=value;else list.push(value)}
   members(){const data=this.data;return data?data.members.map(id=>this.store.data.agents.find(a=>a.id===id&&a.id!==LOCAL_AGENT_ID&&a.state!=='revoked')).filter(Boolean):[]}
-  start(){this.timer=setInterval(()=>this.tick().catch(()=>{}),TICK_MS);this.timer.unref?.();this.tick().catch(()=>{})}
   audit(action,detail){this.store.audit(action,'panel',detail)}
 
+  // Checked before and after talking to Cloudflare: another save may have finished in between.
+  assertFree(domain){
+    if(this.all.some(item=>item.id!==this.id&&item.domain===domain))throw fail('这个共用域名已经存在');
+    if(this.store.data.agents.some(a=>[a.domain,a.desiredDomain].includes(domain)))throw fail('这个域名已被某台机器单独使用，请换一个');
+  }
+  // Without a new token, one saved for another shared domain will do if it can see this zone.
+  async findZone(domain,tokens){
+    let error;for(const token of tokens)try{return{token,zone:await this.cloudflare(token).zoneFor(domain)}}catch(e){error=e}
+    throw error;
+  }
   async configure(input={}){
     const old=this.data;let domain;try{domain=normalizeAgentDomain(input.domain||old?.domain||'')}catch{throw fail('共用域名格式无效')}
     if(!NAME.test(domain))throw fail('请填写完整域名，例如 us.example.com');
     if(domain===String(this.panelHost()||'').toLowerCase())throw fail('共用域名不能与面板域名相同');
-    if(this.store.data.agents.some(a=>[a.domain,a.desiredDomain].includes(domain)))throw fail('这个域名已被某台机器单独使用，请换一个');
+    this.assertFree(domain);
     const members=[...new Set(Array.isArray(input.members)?input.members.map(String):[])];
     if(members.length<2||members.length>16)throw fail('请至少选择两台机器');
-    for(const id of members){const agent=this.store.data.agents.find(a=>a.id===id&&a.id!==LOCAL_AGENT_ID);if(!agent)throw fail('选择的机器不存在');if(!(agent.capabilities||[]).includes(SHARED_CAPABILITY))throw fail(`「${agent.name}」需要先更新代理程序`)}
+    for(const id of members){const agent=this.store.data.agents.find(a=>a.id===id&&a.id!==LOCAL_AGENT_ID);if(!agent)throw fail('选择的机器不存在');if(!(agent.capabilities||[]).includes(SHARED_CAPABILITY))throw fail(`「${agent.name}」需要先更新代理程序`);if(!agent.capabilities.includes(SHARED_MULTI_CAPABILITY)&&this.all.some(item=>item.id!==this.id&&item.members.includes(id)))throw fail(`「${agent.name}」已在另一个共用域名里，要再加入一个需要先更新代理程序`)}
     const threshold=Math.round(Number(input.threshold??old?.threshold??90));if(!(threshold>=50&&threshold<=100))throw fail('满载阈值应在 50–100% 之间');
     const typed=String(input.token||'').trim();if(typed&&!/^[A-Za-z0-9_-]{20,200}$/.test(typed))throw fail('Cloudflare 令牌格式无效');
-    const token=typed||old?.token;if(!token)throw fail('请填写 Cloudflare API 令牌');
-    const same=old?.domain===domain;let zone={id:old?.zoneId,name:old?.zoneName};
+    const tokens=typed?[typed]:[...new Set([old?.token,...this.all.map(item=>item.token)])].filter(Boolean);if(!tokens.length)throw fail('请填写 Cloudflare API 令牌');
+    const same=old?.domain===domain;let token=old?.token,zone={id:old?.zoneId,name:old?.zoneName};
     if(!same||typed){
-      const cf=this.cloudflare(token);zone=await cf.zoneFor(domain);
+      ({token,zone}=await this.findZone(domain,tokens));const cf=this.cloudflare(token);
       const taken=(await cf.records(zone.id,domain)||[]).filter(r=>['A','AAAA','CNAME'].includes(r.type)&&!(same&&r.id===old.recordId)&&r.comment!==RECORD_COMMENT);
       if(taken.length)throw fail(`${domain} 在 Cloudflare 上已有 ${taken[0].type} 记录，请先删除它`,409);
     }
     if(old&&!same)await this.clearDns(old);
-    this.store.data.sharedDomain={...(same?old:{acme:old?.acme,createdAt:new Date(this.now()).toISOString()}),domain,token,zoneId:zone.id,zoneName:zone.name,members,threshold};
+    this.assertFree(domain);if(old&&!this.data)throw fail('这个共用域名已被删除',404);
+    this.replace({...(same?this.data||old:{id:this.id,acme:old?.acme,createdAt:new Date(this.now()).toISOString()}),domain,token,zoneId:zone.id,zoneName:zone.name,members,threshold});
     delete this.data.certFailure;this.dnsAt=0;this.dnsError='';if(!same)this.live.clear();
     this.store.save();this.tick().catch(()=>{});
     return this.view();
@@ -87,13 +100,13 @@ export class SharedDomain{
   async remove({force=false}={}){
     const data=this.data;if(!data)return;
     try{await this.clearDns(data)}catch(error){if(!force)throw error}
-    delete this.store.data.sharedDomain;this.live.clear();this.store.save();
+    this.replace(null);this.live.clear();this.store.save();
   }
 
   // What a member machine must serve; null for everyone else.
-  bundleFor(agent){
-    const data=this.data;if(!data?.cert||!data.members.includes(agent.id))return null;
-    return{kind:'shared-domain',revision:1,hash:this.bundleHash(data),domain:data.domain,cert:data.cert.cert,key:data.cert.key};
+  siteFor(agent){
+    const data=this.data;if(!data?.cert||!data.members.includes(agent.id)||Date.parse(data.cert.notAfter)<=this.now())return null;
+    return{hash:this.bundleHash(data),domain:data.domain,cert:data.cert.cert,key:data.cert.key};
   }
   bundleHash(data){return crypto.createHash('sha256').update(`${data.domain}\n${data.cert.cert}`).digest('base64url')}
   // The address to hand out for a node: only once the record is live and every member serves the node.
@@ -183,10 +196,41 @@ export class SharedDomain{
 
   // Everything the admin page needs, and none of the secrets.
   view(){
-    const data=this.data;if(!data)return{configured:false};
+    const data=this.data;if(!data)return null;
     const members=this.members(),sets=members.map(a=>new Set(routeIdsForAgent(this.store.data,a.id))),all=new Set(sets.flatMap(s=>[...s]));
-    return{configured:true,domain:data.domain,zoneName:data.zoneName,threshold:data.threshold,tokenSet:true,current:data.current||'',ip:data.ip||'',changedAt:data.changedAt||'',reason:data.reason||'',dnsError:this.dnsError,
+    return{id:data.id,domain:data.domain,zoneName:data.zoneName,threshold:data.threshold,tokenSet:true,current:data.current||'',ip:data.ip||'',changedAt:data.changedAt||'',reason:data.reason||'',dnsError:this.dnsError,
       cert:{notAfter:data.cert?.notAfter||'',issuing:this.issuing,error:data.certFailure?.message||'',retryAt:data.certFailure?.retryAt||''},
       members:members.map((a,i)=>{const s=this.stateOf(a.id),host=a.sharedStatus;return{id:a.id,name:a.name,healthy:s.healthy,full:s.full,load:s.load??null,capMbps:Number(a.bandwidthMbps||0),error:host?.state==='failed'?host.message:s.error,installing:['pending','applying'].includes(host?.state),missing:all.size-sets[i].size}})};
+  }
+}
+
+// Every shared domain on the panel. A machine may serve several; it gets them as one sealed bundle.
+export class SharedDomains{
+  constructor(options){
+    this.options=options;this.store=options.store;const data=this.store.data;
+    if(!Array.isArray(data.sharedDomains))data.sharedDomains=[];
+    // The first release kept a single one.
+    if(data.sharedDomain){data.sharedDomains.push({id:randomToken(9),...data.sharedDomain});delete data.sharedDomain;this.store.save()}
+    this.items=data.sharedDomains.map(item=>this.open(item.id));
+  }
+  open(id){return new SharedDomain({...this.options,id})}
+  get(id){return this.items.find(item=>item.id===id)||null}
+  uses(domain){return !!domain&&this.store.data.sharedDomains.some(item=>item.domain===domain)}
+  async create(input){
+    if(this.items.length>=MAX_SHARED_DOMAINS)throw fail(`最多 ${MAX_SHARED_DOMAINS} 个共用域名`,409);
+    const item=this.open(randomToken(9));await item.configure(input);this.items.push(item);return item.view();
+  }
+  async remove(id,options){await this.get(id).remove(options);this.items=this.items.filter(item=>item.id!==id)}
+  start(){const tick=()=>{for(const item of this.items)item.tick().catch(()=>{})};this.timer=setInterval(tick,TICK_MS);this.timer.unref?.();tick()}
+  view(){return this.items.map(item=>item.view()).filter(Boolean)}
+  baseUrls(routeId){return this.items.map(item=>item.baseUrlFor(routeId)).filter(Boolean)}
+  // One site keeps the original bundle shape, so machines on the first release go on working and
+  // nobody reinstalls anything because the panel was updated.
+  bundleFor(agent){
+    let sites=this.items.map(item=>item.siteFor(agent)).filter(Boolean);
+    if(!(agent.capabilities||[]).includes(SHARED_MULTI_CAPABILITY))sites=sites.slice(0,1);
+    if(!sites.length)return null;
+    if(sites.length===1)return{kind:'shared-domain',revision:1,...sites[0]};
+    return{kind:'shared-domain',revision:1,hash:crypto.createHash('sha256').update(sites.map(s=>s.hash).sort().join('\n')).digest('base64url'),sites:sites.map(({domain,cert,key})=>({domain,cert,key}))};
   }
 }

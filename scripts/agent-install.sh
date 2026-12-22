@@ -214,7 +214,7 @@ WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
   systemctl enable --now aegis-relay-agent-shared.path
-  printf '1\n' > "$INSTALL_DIR/data/host-shared-ready"; chmod 644 "$INSTALL_DIR/data/host-shared-ready"
+  printf '2\n' > "$INSTALL_DIR/data/host-shared-ready"; chmod 644 "$INSTALL_DIR/data/host-shared-ready"
 fi
 if [ "$MODE" = ip ]; then
   # IP 反代模式：配置明文 HTTP 入口，再重建容器以读取新写入的 AGENT_PROXY_MODE / AGENT_PROXY_IP。
