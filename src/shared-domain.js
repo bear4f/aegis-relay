@@ -31,9 +31,10 @@ export function chooseMember(members,current,now=Date.now(),hold=true){
     const at=members.indexOf(here),better=open.find(m=>members.indexOf(m)<at&&(!hold||now-m.steadySince>=RETURN_AFTER_MS));
     return better?better.id:here.id;
   }
-  if(here)return here.id;
+  // A used-up plan costs money or gets cut off, so it gives way even to a machine that is only busy.
+  if(here&&!(here.over&&members.some(m=>m.healthy&&!m.over)))return here.id;
   // Everyone reachable is full: the least loaded one. Nobody reachable: leave the record alone.
-  const alive=members.filter(m=>m.healthy).sort((a,b)=>(a.load??0)-(b.load??0));
+  const alive=members.filter(m=>m.healthy).sort((a,b)=>!!a.over-!!b.over||(a.load??0)-(b.load??0));
   return alive[0]?.id||current||'';
 }
 
@@ -49,8 +50,8 @@ export function probeEntry(ip,domain,{ca,port=443,timeout=3000}={}){
 }
 
 export class SharedDomain{
-  constructor({id,store,load=()=>null,panelHost=()=>'',cloudflare=token=>new Cloudflare(token),issue=issueCertificate,probe=probeEntry,resolve=host=>dns.resolve4(host),directory=LETS_ENCRYPT,now=()=>Date.now()}){
-    Object.assign(this,{id,store,load,panelHost,cloudflare,issue,probe,resolve,directory,now});
+  constructor({id,store,load=()=>null,over=()=>false,panelHost=()=>'',cloudflare=token=>new Cloudflare(token),issue=issueCertificate,probe=probeEntry,resolve=host=>dns.resolve4(host),directory=LETS_ENCRYPT,now=()=>Date.now()}){
+    Object.assign(this,{id,store,load,over,panelHost,cloudflare,issue,probe,resolve,directory,now});
     this.live=new Map();this.ticking=null;this.issuing=false;this.dnsError='';this.dnsAt=0;
   }
   get all(){return this.store.data.sharedDomains}
@@ -176,7 +177,7 @@ export class SharedDomain{
   async decide(data,agents){
     if(this.data!==data)return;
     const now=this.now();
-    const list=agents.map(a=>{const s=this.stateOf(a.id),steady=s.healthy&&!s.full;if(!steady)s.steadySince=0;else if(!s.steadySince)s.steadySince=now;return{id:a.id,...s}});
+    const list=agents.map(a=>{const s=this.stateOf(a.id);s.over=!!this.over(a.id);const steady=s.healthy&&!s.full&&!s.over;if(!steady)s.steadySince=0;else if(!s.steadySince)s.steadySince=now;return{id:a.id,...s,full:s.full||s.over}});
     // Right after a restart one failed probe is not yet a verdict on the machine in use.
     if(list.some(m=>m.id===data.current&&!m.known))return;
     const next=chooseMember(list,data.current||'',now,!!data.reason),ip=list.find(m=>m.id===next&&m.healthy)?.ip;
@@ -192,7 +193,7 @@ export class SharedDomain{
       this.dnsError='';this.dnsAt=this.now();
       if(data.current!==id||data.ip!==ip||data.recordId!==saved.id){
         const from=data.current,why=from&&from!==id&&(data.reason||data.members.indexOf(from)<data.members.indexOf(id))?this.stateOf(from):null;
-        Object.assign(data,{current:id,ip,recordId:saved.id,changedAt:new Date(this.now()).toISOString(),reason:!why?'':!why.healthy?'down':why.full?'full':'return'});
+        Object.assign(data,{current:id,ip,recordId:saved.id,changedAt:new Date(this.now()).toISOString(),reason:!why?'':!why.healthy?'down':why.over?'quota':why.full?'full':'return'});
         const name=key=>this.store.data.agents.find(a=>a.id===key)?.name||key;
         this.audit('shared_domain.switched',`${data.domain} ${from?`${name(from)} -> `:''}${name(id)}${data.reason?` (${data.reason})`:''}`);
       }
@@ -231,7 +232,7 @@ export class SharedDomain{
     const members=this.members(),primary=members[0]&&this.stateOf(members[0].id),sets=members.map(a=>new Set(routeIdsForAgent(this.store.data,a.id))),all=new Set(sets.flatMap(s=>[...s]));
     return{id:data.id,domain:data.domain,zoneName:data.zoneName,threshold:data.threshold,tokenSet:true,current:data.current||'',ip:data.ip||'',changedAt:data.changedAt||'',reason:data.reason||'',returnMs:primary?.steadySince&&data.current&&data.current!==members[0].id?Math.max(0,RETURN_AFTER_MS-(this.now()-primary.steadySince)):null,dnsError:this.dnsError,
       cert:{notAfter:data.cert?.notAfter||'',issuing:this.issuing,error:data.certFailure?.message||'',retryAt:data.certFailure?.retryAt||''},
-      members:members.map((a,i)=>{const s=this.stateOf(a.id),host=a.sharedStatus;return{id:a.id,name:a.name,healthy:s.healthy,full:s.full,load:s.load??null,capMbps:Number(a.bandwidthMbps||0),error:host?.state==='failed'?host.message:s.error,installing:['pending','applying'].includes(host?.state),missing:all.size-sets[i].size}})};
+      members:members.map((a,i)=>{const s=this.stateOf(a.id),host=a.sharedStatus;return{id:a.id,name:a.name,healthy:s.healthy,full:s.full,over:!!this.over(a.id),load:s.load??null,capMbps:Number(a.bandwidthMbps||0),error:host?.state==='failed'?host.message:s.error,installing:['pending','applying'].includes(host?.state),missing:all.size-sets[i].size}})};
   }
 }
 

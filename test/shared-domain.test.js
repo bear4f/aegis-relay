@@ -174,3 +174,10 @@ test('the machine in use is watched closely: two quick failures switch at once, 
   // With nobody left the record stays where it is.
   t.down.add('203.0.113.2');await t.shared.watch();await t.run(2);assert.equal(t.target(),'203.0.113.2');
 });
+
+test('a primary that used up its traffic hands over, and takes back once the plan resets',async()=>{
+  const t=setup(),used=new Set();t.shared.over=id=>used.has(id);await t.start();
+  used.add('a');await t.run(1);assert.equal(t.target(),'203.0.113.2');assert.equal(t.shared.view().reason,'quota');assert.equal(t.shared.view().members[0].over,true);
+  await t.run(40);assert.equal(t.target(),'203.0.113.2');
+  used.clear();await t.run(20);assert.equal(t.target(),'203.0.113.1');
+});
