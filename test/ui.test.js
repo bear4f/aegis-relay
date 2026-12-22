@@ -252,3 +252,9 @@ test('the live rate is split by machine and every machine card draws its own tra
   assert.match(html,/id="flow"/);assert.match(js,/function renderFlow\(/);assert.match(js,/function trackMachines\(/);assert.match(js,/function paintAgentLive\(/);
   for(let i=1;i<=6;i++)assert.equal((css.match(new RegExp(`--m${i}:#`,'g'))||[]).length,3,'machine colour in light, dark and on the frame');
   const nav=html.match(/<nav>[\s\S]*?<\/nav>/)[0];assert.equal((nav.match(/data-page=/g)||[]).length,(nav.match(/<svg/g)||[]).length,'every nav item has its icon')});
+
+test('shared domain settings keep the token write-only and show who takes new viewers',()=>{
+  const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
+  assert.match(html,/id="shared-token" type="password"/);assert.match(html,/id="shared-panel"[^>]*hidden/);
+  assert.match(js,/function renderShared/);assert.match(js,/setValue\('#shared-token',''\)/);assert.match(js,/新观众走这台/);
+});

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { b64u, randomToken, timingEqual } from './security.js';
 import { agentRequestInput, panelResponseInput } from './agent-api.js';
-import { openAgentSnapshot } from './agent-config.js';
+import { openAgentSnapshot, sharedActionNeeded } from './agent-config.js';
 import { AtomicRouteSource, runtimeRoutes } from './local-agent.js';
 import { verifySnapshot } from './snapshot.js';
 import { writeAtomic } from './store.js';
@@ -18,6 +18,7 @@ import { buildId } from './build-id.js';
 const DATA_DIR=process.env.AGENT_DATA_DIR||'/app/agent-data',IDENTITY_FILE=path.join(DATA_DIR,'identity.json'),CURRENT_FILE=path.join(DATA_DIR,'current.snapshot'),PREVIOUS_FILE=path.join(DATA_DIR,'previous.snapshot'),METRICS_FILE=path.join(DATA_DIR,'metrics.enc');
 const DOMAIN_REQUEST_FILE=path.join(DATA_DIR,'host-domain-request.json'),DOMAIN_STATUS_FILE=path.join(DATA_DIR,'host-domain-status.json');
 const UPDATE_REQUEST_FILE=path.join(DATA_DIR,'host-update-request.json'),UPDATE_STATUS_FILE=path.join(DATA_DIR,'host-update-status.json'),UPDATE_READY_FILE=path.join(DATA_DIR,'host-update-ready');
+const SHARED_REQUEST_FILE=path.join(DATA_DIR,'host-shared-request.json'),SHARED_STATUS_FILE=path.join(DATA_DIR,'host-shared-status.json'),SHARED_READY_FILE=path.join(DATA_DIR,'host-shared-ready');
 // Read the version from the package.json baked into this image, so the version the agent reports
 // always matches the code it is actually running — an upgrade rebuilds the image, so a bumped version
 // on the panel is proof the new build is live. Fall back to the env/hardcoded value if unreadable.
@@ -66,7 +67,7 @@ async function enroll(){
   // old storage key and are unreadable now, and a leftover host-domain status would make the agent keep
   // reporting the previous life's domain — drop them all so the agent re-syncs and reports the freshly
   // configured domain.
-  if(alreadyEnrolled)for(const file of [CURRENT_FILE,PREVIOUS_FILE,METRICS_FILE,DOMAIN_STATUS_FILE,DOMAIN_REQUEST_FILE]){try{fs.rmSync(file,{force:true});}catch{}}
+  if(alreadyEnrolled)for(const file of [CURRENT_FILE,PREVIOUS_FILE,METRICS_FILE,DOMAIN_STATUS_FILE,DOMAIN_REQUEST_FILE,SHARED_REQUEST_FILE]){try{fs.rmSync(file,{force:true});}catch{}}
   writeAtomic(IDENTITY_FILE,JSON.stringify(pinned));console.log(`AegisRelay Agent registered: ${result.agentId}`);
 }
 
@@ -131,6 +132,24 @@ function requestHostUpdate(requestId){
   writeAtomic(UPDATE_STATUS_FILE,`${JSON.stringify({requestId,state:'pending',message:'等待主机开始更新',updatedAt:requestedAt})}\n`);
   writeAtomic(UPDATE_REQUEST_FILE,`${JSON.stringify({version:1,requestId,requestedAt})}\n`);
 }
+// Shared domain: the panel names the certificate bundle this machine should serve ('' for none). The
+// agent fetches the sealed bundle and hands it to a constrained host unit that owns Nginx; the
+// request file, which holds the key, is removed by that unit as soon as it has been read.
+function readSharedStatus(){
+  try{const v=JSON.parse(fs.readFileSync(SHARED_STATUS_FILE,'utf8'));if(!v||typeof v!=='object')return null;
+    return{hash:String(v.hash||'').slice(0,80),state:['pending','applying','active','removed','failed'].includes(v.state)?v.state:'failed',message:String(v.message||'').slice(0,300),updatedAt:String(v.updatedAt||'').slice(0,40)}}catch{return null}
+}
+async function syncSharedDomain(identity,wanted){
+  if(typeof wanted!=='string'||!fs.existsSync(SHARED_READY_FILE)||fs.existsSync(SHARED_REQUEST_FILE)||!sharedActionNeeded(wanted,readSharedStatus()))return;
+  let request={version:1,action:'remove',hash:''};
+  if(wanted){
+    const result=await signedRequest(identity,'GET','/api/agent/v1/shared-domain');if(!result.response.ok)return;
+    const bundle=openAgentSnapshot({envelope:result.data,identity});if(bundle.kind!=='shared-domain')throw new Error('unexpected shared domain bundle');
+    request={version:1,action:'apply',hash:bundle.hash,domain:bundle.domain,cert:bundle.cert,key:bundle.key};
+  }
+  writeAtomic(SHARED_STATUS_FILE,`${JSON.stringify({hash:request.hash,state:'pending',message:'等待主机配置共用域名',updatedAt:new Date().toISOString()})}\n`);
+  writeAtomic(SHARED_REQUEST_FILE,`${JSON.stringify(request)}\n`);
+}
 function domainSwitchNeeded(desired){
   if(!desired||(effectiveMode()==='domain'&&desired===effectiveDomain()))return false;
   if(fs.existsSync(DOMAIN_REQUEST_FILE))return false;
@@ -159,7 +178,7 @@ async function pollConfig(identity,config,proxyHealthy){const pathAndQuery=`/api
 
 function startProxy(config,identity,metricStore,health){const metrics=new Metrics(metricStore),key=storageKey(identity),relay=makeProxyHandler(config.routeSource,key,metrics),server=http.createServer(RELAY_SERVER_OPTIONS,(req,res)=>{res.on('error',()=>{});try{const out=relay(req,res);if(out&&typeof out.catch==='function')out.catch(error=>{console.error('[aegis-agent] relay error',error?.message||error);if(!res.headersSent&&!res.writableEnded){res.writeHead(502,{'cache-control':'no-store'});res.end('bad gateway')}})}catch(error){if(!res.headersSent&&!res.writableEnded){res.writeHead(502,{'cache-control':'no-store'});res.end('bad gateway')}}});server.requestTimeout=0;server.keepAliveTimeout=75_000;server.keepAliveTimeoutBuffer=5_000;server.headersTimeout=80_000;server.on('connection',socket=>{socket.setNoDelay(true);socket.setKeepAlive(true,15_000)});server.on('clientError',(_error,socket)=>{if(!socket.destroyed)socket.destroy()});server.on('upgrade',(req,socket,head)=>{socket.on('error',()=>socket.destroy());try{handleUpgrade(req,socket,head,config.routeSource,key)}catch{socket.destroy()}});return new Promise((resolve,reject)=>{let started=false;server.on('error',error=>{if(!started)return reject(error);health.proxyHealthy=false;console.error(`[aegis-agent] proxy server error: ${error?.message||error}`)});server.on('close',()=>{health.proxyHealthy=false});server.listen(PROXY_PORT,'0.0.0.0',()=>{started=true;resolve({server,metrics})})})}
 
-async function checkIn(identity,config,startedAt,bootId,proxyHealthy,telemetry){const payload={protocolVersion:1,agentVersion:VERSION,agentBuild:buildId(),bootId,uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),currentRevision:config.revision,currentConfigId:config.hash,applyState:config.applyState,proxyHealthy,domain:effectiveDomain(),proxyMode:effectiveMode(),domainStatus:readDomainStatus(),certificateNotAfter:null,capabilities:['registry-v1','config-v1','proxy-v1','telemetry-v1',...(fs.existsSync(UPDATE_READY_FILE)?['host-update-v1']:[])],updateStatus:readUpdateStatus(),telemetry},result=await signedRequest(identity,'POST','/api/agent/v1/check-in',payload);if(!result.response.ok)throw new Error(result.data?.error||`check-in failed (${result.response.status})`);return result.data;}
+async function checkIn(identity,config,startedAt,bootId,proxyHealthy,telemetry){const payload={protocolVersion:1,agentVersion:VERSION,agentBuild:buildId(),bootId,uptimeSeconds:Math.floor((Date.now()-startedAt)/1000),currentRevision:config.revision,currentConfigId:config.hash,applyState:config.applyState,proxyHealthy,domain:effectiveDomain(),proxyMode:effectiveMode(),domainStatus:readDomainStatus(),certificateNotAfter:null,capabilities:['registry-v1','config-v1','proxy-v1','telemetry-v1',...(fs.existsSync(UPDATE_READY_FILE)?['host-update-v1']:[]),...(fs.existsSync(SHARED_READY_FILE)?['shared-domain-v1']:[])],updateStatus:readUpdateStatus(),sharedStatus:readSharedStatus(),telemetry},result=await signedRequest(identity,'POST','/api/agent/v1/check-in',payload);if(!result.response.ok)throw new Error(result.data?.error||`check-in failed (${result.response.status})`);return result.data;}
 
 async function run(){const identity=loadIdentity();if(identity.panelUrl!==PANEL_URL)throw new Error('pinned panel URL mismatch');const config=new RemoteConfig(identity);try{config.load()}catch(error){config.error=`cached config rejected: ${error.message}`;config.applyState='error';}const health={proxyHealthy:true};const metricStore=loadMetricStore(identity),runtime=await startProxy(config,identity,metricStore,health),server=runtime.server,metrics=runtime.metrics,startedAt=Date.now(),bootId=randomToken(16),healthy=()=>health.proxyHealthy&&server.listening;let delay=2_000,lastMetricSave=0;
   // Probe-style live rate: right after each one-second sample, while the panel advertises the
@@ -169,6 +188,6 @@ async function run(){const identity=loadIdentity();if(identity.panelUrl!==PANEL_
   const live={enabled:false,busy:false,again:false};
   const pushLive=()=>{if(!live.enabled)return;if(live.busy){live.again=true;return;}live.busy=true;live.again=false;
     signedRequest(identity,'POST','/api/agent/v1/live',metrics.liveView()).then(r=>{if(r.response.status===404)live.enabled=false}).catch(()=>{}).finally(()=>{live.busy=false;if(live.again)pushLive()})};
-  metrics.onTick?.(pushLive);for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{try{metricStore.save()}catch{}server.close(()=>process.exit(0));server.closeIdleConnections?.();setTimeout(()=>process.exit(0),5_000).unref()});for(;;){try{const telemetry=telemetryFromMetrics(metrics.snapshot(config.routeSource.getRoutes()),runtimeStats());if(Date.now()-lastMetricSave>=60_000){lastMetricSave=Date.now();try{metricStore.save()}catch(error){console.error('[aegis-agent] metrics save failed',error?.message||error)}}const status=await checkIn(identity,config,startedAt,bootId,healthy(),telemetry);live.enabled=Number(status.liveSeconds)>0;if(status.updateRequestId)requestHostUpdate(status.updateRequestId);const desiredMode=String(status.desiredMode||'');if(desiredMode==='ip'){if(ipSwitchNeeded())requestIpSwitch()}else if(status.desiredDomain){if(domainSwitchNeeded(status.desiredDomain))requestDomainSwitch(status.desiredDomain,status.certificateEmail)}if(Number(status.desiredRevision||0)>config.revision)await pollConfig(identity,config,healthy());delay=Math.max(2_000,Number(status.heartbeatSeconds||15)*1000)}catch(error){config.error=String(error.message||error).slice(0,160);console.error(`[aegis-agent] ${config.error}`);delay=Math.min(300_000,Math.max(2_000,delay*2))}await sleep(delay)}}
+  metrics.onTick?.(pushLive);for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{try{metricStore.save()}catch{}server.close(()=>process.exit(0));server.closeIdleConnections?.();setTimeout(()=>process.exit(0),5_000).unref()});for(;;){try{const telemetry=telemetryFromMetrics(metrics.snapshot(config.routeSource.getRoutes()),runtimeStats());if(Date.now()-lastMetricSave>=60_000){lastMetricSave=Date.now();try{metricStore.save()}catch(error){console.error('[aegis-agent] metrics save failed',error?.message||error)}}const status=await checkIn(identity,config,startedAt,bootId,healthy(),telemetry);live.enabled=Number(status.liveSeconds)>0;if(status.updateRequestId)requestHostUpdate(status.updateRequestId);const desiredMode=String(status.desiredMode||'');if(desiredMode==='ip'){if(ipSwitchNeeded())requestIpSwitch()}else if(status.desiredDomain){if(domainSwitchNeeded(status.desiredDomain))requestDomainSwitch(status.desiredDomain,status.certificateEmail)}try{await syncSharedDomain(identity,status.sharedDomainHash)}catch(error){console.error(`[aegis-agent] shared domain: ${error?.message||error}`)}if(Number(status.desiredRevision||0)>config.revision)await pollConfig(identity,config,healthy());delay=Math.max(2_000,Number(status.heartbeatSeconds||15)*1000)}catch(error){config.error=String(error.message||error).slice(0,160);console.error(`[aegis-agent] ${config.error}`);delay=Math.min(300_000,Math.max(2_000,delay*2))}await sleep(delay)}}
 
 if(process.argv.includes('--enroll'))await enroll();else await run();
