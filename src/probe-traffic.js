@@ -132,6 +132,13 @@ export class ProbeTraffic{
     if(changed)this.store.save();
   }
   over(id){return !!this.data?.machines[id]?.over}
+  // Share of the plan still to be used, up to the amount set by the admin if there is one. A machine
+  // without a limit, or not on the probe, counts as untouched; null while its reading is missing.
+  left(id){
+    const link=this.data?.machines[id];if(!link)return 1;
+    const node=this.nodes.find(n=>n.id===link.node);if(!node||node.used===null)return null;
+    const all=cutBytes(link.cut,node)||node.limit;return all?Math.max(0,1-node.used/all):1;
+  }
   // Everything the machine's network card is sending, not only what the panel relays.
   mbps(id){const link=this.data?.machines[id];return link&&this.now()-this.at<=FRESH_MS?this.nodes.find(n=>n.id===link.node)?.mbps??null:null}
   reading(id){

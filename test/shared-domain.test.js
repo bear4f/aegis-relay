@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { chooseMember, RETURN_AFTER_MS, SharedDomain, SharedDomains, TICK_MS } from '../src/shared-domain.js';
+import { BALANCE_HOLD_MS, chooseBalanced, chooseMember, RETURN_AFTER_MS, SharedDomain, SharedDomains, TICK_MS } from '../src/shared-domain.js';
 import { Cloudflare } from '../src/cloudflare.js';
 import { makeCsr } from '../src/acme.js';
 import { openAgentSnapshot, sealAgentSnapshot, sharedActionNeeded } from '../src/agent-config.js';
@@ -180,4 +180,28 @@ test('a primary that used up its traffic hands over, and takes back once the pla
   used.add('a');await t.run(1);assert.equal(t.target(),'203.0.113.2');assert.equal(t.shared.view().reason,'quota');assert.equal(t.shared.view().members[0].over,true);
   await t.run(40);assert.equal(t.target(),'203.0.113.2');
   used.clear();await t.run(20);assert.equal(t.target(),'203.0.113.1');
+});
+
+test('sharing: the largest share left wins, small differences and recent moves are ignored',()=>{
+  const now=1e9,m=(id,left,more={})=>({id,healthy:true,full:false,busy:false,left,load:.1,steadySince:1,...more});
+  assert.equal(chooseBalanced([m('a',.5),m('b',.9)],'',now),'b');
+  assert.equal(chooseBalanced([m('a',.5),m('b',.54)],'a',now),'a');assert.equal(chooseBalanced([m('a',.5),m('b',.56)],'a',now),'b');
+  assert.equal(chooseBalanced([m('a',.5),m('b',.9)],'a',now,now-BALANCE_HOLD_MS+1),'a');
+  assert.equal(chooseBalanced([m('a',.5,{busy:true}),m('b',.1)],'a',now,now),'b','a busy one is left at once');
+  assert.equal(chooseBalanced([m('a',.5,{busy:true}),m('b',.1,{busy:true})],'a',now,now),'a','all busy: stay');
+  assert.equal(chooseBalanced([m('a',.5,{healthy:false}),m('b',.1)],'a',now,now),'b');
+  assert.equal(chooseBalanced([m('a',.5),m('b',.9,{steadySince:now-1000,lapsed:true})],'a',now),'a','a machine just back has to hold first');
+  assert.equal(chooseBalanced([m('a',.5),m('b',.9,{steadySince:now-1000})],'a',now),'b','one that was merely ready later does not');
+  assert.equal(chooseBalanced([m('a',null),m('b',.9)],'a',now),'a','no reading, no comparison');assert.equal(chooseBalanced([m('a',.5),m('b',null)],'a',now),'a');
+  assert.equal(chooseBalanced([m('a',.2,{full:true}),m('b',.1,{healthy:false})],'a',now),'a');
+});
+
+test('sharing end to end: follows the traffic left, moves before full, and can be steered by hand',async()=>{
+  const t=setup(),left={a:.5,b:.9};t.shared.left=id=>left[id];await t.start();
+  await t.shared.configure({domain:'us.example.com',members:['a','b'],mode:'balance'});await t.idle();await t.run(1);
+  assert.equal(t.target(),'203.0.113.2');assert.equal(t.shared.view().reason,'balance');assert.equal(t.shared.view().returnMs,null);
+  left.b=.4;await t.run(20);assert.equal(t.target(),'203.0.113.2','not again so soon');await t.run(50);assert.equal(t.target(),'203.0.113.1');
+  t.load.a=70;await t.run(12);assert.equal(t.target(),'203.0.113.2');assert.equal(t.shared.view().reason,'busy');assert.equal(t.shared.view().members[0].full,false);
+  t.load.a=0;await t.run(25);await t.shared.setPrimary('a');assert.equal(t.target(),'203.0.113.1');assert.equal(t.shared.view().reason,'');assert.deepEqual(t.shared.data.members,['a','b']);
+  t.down.add('203.0.113.1');await t.run(2);assert.equal(t.target(),'203.0.113.2');assert.equal(t.shared.view().reason,'down');
 });

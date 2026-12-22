@@ -541,6 +541,8 @@ tr:hover .star,.star.on{opacity:1}
 .shared-list li{display:grid;grid-template-columns:56px minmax(90px,1.2fr) minmax(100px,1fr) minmax(110px,1fr) minmax(150px,1.2fr) 88px;align-items:center;gap:14px;padding:11px 0;border-top:1px solid var(--line)}
 .shared-list strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .shared-rank{font-size:13px;color:var(--text-3)}
+.shared-list.balanced li{grid-template-columns:64px minmax(90px,1.2fr) minmax(100px,1fr) minmax(110px,1fr) minmax(150px,1.2fr) 88px}
+.shared-list.balanced .shared-rank{white-space:nowrap;font-variant-numeric:tabular-nums}
 .shared-use{font-size:13px;font-weight:600;color:var(--accent-text)}
 .shared-list .pill{white-space:normal}
 .shared-load{display:flex;align-items:center;gap:10px;font-size:13px;font-variant-numeric:tabular-nums;color:var(--text-2)}
@@ -559,6 +561,7 @@ tr:hover .star,.star.on{opacity:1}
 .shared-foot .danger{margin-right:auto}
 @media(max-width:720px){
   .shared-list li{grid-template-columns:44px 1fr auto;gap:6px 10px}
+  .shared-list.balanced li{grid-template-columns:58px 1fr auto}
   .shared-use{grid-column:3;grid-row:1}
   .shared-list .pill{grid-column:2}
   .shared-load{grid-column:2/-1}

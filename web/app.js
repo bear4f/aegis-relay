@@ -1359,6 +1359,10 @@ function sharedSummary(v){
   if(!v.members.some(m=>m.healthy))return v.current?['danger','所有机器都连不上，解析保持不变']:['info','正在配置机器'];
   const at=v.members.findIndex(m=>m.id===v.current);if(at<0)return['info','正在更新解析'];
   const name=v.members[at].name,when=v.changedAt?`${fmtDateTime(v.changedAt)} `:'';
+  if(v.mode==='balance'){
+    const why={down:'上一台连不上',quota:'上一台流量用到设定值',full:'上一台跑满',busy:'上一台较忙',balance:`${name} 剩余流量更多`}[v.reason];
+    return['on',why?`${when}${why}，新观众走 ${name}`:`分摊中，新观众走 ${name}`];
+  }
   if(!at)return['on',v.reason==='return'?`${when}主力恢复，已切回`:'主力正常'];
   const back=v.returnMs===null||v.returnMs===undefined?'':v.returnMs>0?`，主力约 ${Math.ceil(v.returnMs/60000)} 分钟后切回`:'，正在切回主力';
   return['warn',({down:`${when}上一台连不上，已切到 ${name}`,full:`${when}上一台跑满，新观众改走 ${name}`,quota:`${when}上一台流量用到设定值，新观众改走 ${name}`}[v.reason]||`正在使用备用机器 ${name}`)+back];
@@ -1368,33 +1372,40 @@ function renderShared(){
   $('#open-shared').hidden=!sharedViews.length&&!state.agents.some(a=>a.transport!=='loopback');
   host.querySelectorAll('[data-shared="edit"]').forEach(b=>b.onclick=()=>openShared(sharedViews.find(v=>v.id===b.closest('article').dataset.id)));
   host.querySelectorAll('[data-shared="primary"]').forEach(b=>b.onclick=async()=>{b.disabled=true;b.textContent='切换中…';try{
-    const v=await call(`/shared-domains/${b.closest('article').dataset.id}/primary`,{method:'POST',body:JSON.stringify({member:b.dataset.member})}),m=v.members[0];
+    const v=await call(`/shared-domains/${b.closest('article').dataset.id}/primary`,{method:'POST',body:JSON.stringify({member:b.dataset.member})}),m=v.mode==='balance'?v.members.find(x=>x.id===b.dataset.member):v.members[0];
     if(v.dnsError)toast(`解析更新失败：${v.dnsError}`,true);else toast(v.current===m.id?`已切到 ${m.name}，新观众约 1 分钟内改走这台`:`已设为主力，${m.name} ${m.over?'流量已用到设定值，重置后自动切过去':m.full?'现在跑满，有空位后自动切过去':'暂时连不上，恢复后自动切过去'}`);
     sharedViews=sharedViews.map(x=>x.id===v.id?v:x);renderShared()}catch(e){toast(e.message,true);loadShared()}});
   host.querySelectorAll('[data-shared="retry"]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{await call(`/shared-domains/${b.closest('article').dataset.id}/retry`,{method:'POST',body:'{}'});toast('已重新开始');setTimeout(loadShared,1500)}catch(e){toast(e.message,true)}});
 }
 function sharedPanel(v){
   const [tone,text]=sharedSummary(v),failed=!!(v.cert.error||v.dnsError);
+  const share=v.mode==='balance',rank=(m,i)=>share?m.left===null?'—':`剩 ${Math.round(m.left*100)}%`:i?`备用${v.members.length>2?` ${i}`:''}`:'主力';
   const row=(m,i)=>{
-    const using=m.id===v.current,st=m.installing?['info','正在配置']:!m.healthy?['danger',m.error||'连不上']:m.over?['warn','流量用到设定值']:m.full?['warn','已跑满']:['on','正常'],pct=m.load===null?null:Math.min(100,Math.round(m.load*100));
-    return`<li${using?' class="using"':''} style="${machineTint(m.id)}"><span class="shared-rank">${i?`备用${v.members.length>2?` ${i}`:''}`:'主力'}</span><strong>${escapeHtml(m.name)}</strong><span class="shared-use">${using?'新观众走这台':m.healthy?`<button class="link-btn" data-shared="primary" data-member="${escapeHtml(m.id)}" type="button">${i?'设为主力':'立即切回'}</button>`:''}</span><span class="pill ${st[0]}">${escapeHtml(st[1])}</span><span class="shared-load">${m.capMbps?`${pct===null?'—':pct+'%'}<i><b style="width:${pct||0}%"></b></i>`:'<small>未填带宽上限，不判断跑满</small>'}</span>${m.missing?`<small class="shared-missing">少 ${m.missing} 个节点</small>`:'<small></small>'}</li>`};
-  return`<article class="panel shared-panel" data-id="${escapeHtml(v.id)}"><div class="shared-head"><div><h3>${escapeHtml(v.domain)}</h3><span class="pill ${tone}">${escapeHtml(text)}</span></div><div class="shared-actions">${failed?'<button class="btn" data-shared="retry" type="button">立即重试</button>':''}<button class="btn" data-shared="edit" type="button">设置</button></div></div><ol class="shared-list">${v.members.map(row).join('')}</ol></article>`;
+    const using=m.id===v.current,st=m.installing?['info','正在配置']:!m.healthy?['danger',m.error||'连不上']:m.over?['warn','流量用到设定值']:m.full?['warn','已跑满']:share&&m.busy?['info','较忙']:['on','正常'],pct=m.load===null?null:Math.min(100,Math.round(m.load*100));
+    return`<li${using?' class="using"':''} style="${machineTint(m.id)}"><span class="shared-rank">${rank(m,i)}</span><strong>${escapeHtml(m.name)}</strong><span class="shared-use">${using?'新观众走这台':m.healthy&&!(share&&(m.full||m.over))?`<button class="link-btn" data-shared="primary" data-member="${escapeHtml(m.id)}" type="button">${share?'改走这台':i?'设为主力':'立即切回'}</button>`:''}</span><span class="pill ${st[0]}">${escapeHtml(st[1])}</span><span class="shared-load">${m.capMbps?`${pct===null?'—':pct+'%'}<i><b style="width:${pct||0}%"></b></i>`:'<small>未填带宽上限，不判断跑满</small>'}</span>${m.missing?`<small class="shared-missing">少 ${m.missing} 个节点</small>`:'<small></small>'}</li>`};
+  return`<article class="panel shared-panel" data-id="${escapeHtml(v.id)}"><div class="shared-head"><div><h3>${escapeHtml(v.domain)}</h3><span class="pill ${tone}">${escapeHtml(text)}</span></div><div class="shared-actions">${failed?'<button class="btn" data-shared="retry" type="button">立即重试</button>':''}<button class="btn" data-shared="edit" type="button">设置</button></div></div><ol class="shared-list${share?' balanced':''}">${v.members.map(row).join('')}</ol></article>`;
 }
 function paintSharedMembers(){
   const agents=state.agents.filter(a=>a.transport!=='loopback'),picked=sharedOrder.map(id=>agents.find(a=>a.id===id)).filter(Boolean),rest=agents.filter(a=>!sharedOrder.includes(a.id));
-  const row=(a,i)=>{const on=i>=0,able=a.canShareDomain;return`<li data-id="${escapeHtml(a.id)}"${on?' class="on"':''}><label><input type="checkbox"${on?' checked':''}${able||on?'':' disabled'}><b>${escapeHtml(a.name)}</b><small>${!able?'需先更新代理程序':on?(i?'备用':'主力')+(a.bandwidthMbps?`，上限 ${a.bandwidthMbps} Mbps`:'，未填带宽上限'):''}</small></label>${on?`<button type="button" class="icon-btn" data-move="-1" aria-label="上移 ${escapeHtml(a.name)}"${i?'':' disabled'}>↑</button><button type="button" class="icon-btn" data-move="1" aria-label="下移 ${escapeHtml(a.name)}"${i<picked.length-1?'':' disabled'}>↓</button>`:''}</li>`};
+  const row=(a,i)=>{const on=i>=0,able=a.canShareDomain;return`<li data-id="${escapeHtml(a.id)}"${on?' class="on"':''}><label><input type="checkbox"${on?' checked':''}${able||on?'':' disabled'}><b>${escapeHtml(a.name)}</b><small>${!able?'需先更新代理程序':on?(value('#shared-mode')==='balance'?'参与分摊':i?'备用':'主力')+(a.bandwidthMbps?`，上限 ${a.bandwidthMbps} Mbps`:'，未填带宽上限'):''}</small></label>${on&&value('#shared-mode')!=='balance'?`<button type="button" class="icon-btn" data-move="-1" aria-label="上移 ${escapeHtml(a.name)}"${i?'':' disabled'}>↑</button><button type="button" class="icon-btn" data-move="1" aria-label="下移 ${escapeHtml(a.name)}"${i<picked.length-1?'':' disabled'}>↓</button>`:''}</li>`};
   $('#shared-members').innerHTML=picked.map(row).join('')+rest.map(a=>row(a,-1)).join('');
 }
 function openShared(v=null){
   sharedEditing=v;sharedOrder=v?v.members.map(m=>m.id):[];$('#shared-title').textContent=v?v.domain:'添加共用域名';
-  setValue('#shared-domain',v?.domain||'');setValue('#shared-token','');setValue('#shared-threshold',String(v?.threshold||90));
+  setValue('#shared-domain',v?.domain||'');setValue('#shared-token','');setValue('#shared-threshold',String(v?.threshold||90));setValue('#shared-mode',v?.mode||'primary');paintSharedMode();
   $('#shared-token').placeholder=v?'已保存，留空则不更换':sharedViews.length?'留空则用之前保存的令牌':'';$('#remove-shared').hidden=!v;paintSharedMembers();$('#shared-modal').classList.remove('hidden');
 }
+function paintSharedMode(){
+  const share=value('#shared-mode')==='balance',blind=share&&!state.agents.some(a=>a.traffic);
+  $('#shared-legend').textContent=share?'参与分摊的机器':'机器，排在最前的是主力';
+  $('#shared-mode-note').textContent=blind?'还没有接探针，现在只会按忙闲换机器。先在「探针流量」里接上，才能按剩余流量分配。':'';
+}
+$('#shared-mode').onchange=()=>{paintSharedMode();paintSharedMembers()};
 const closeShared=()=>{setValue('#shared-token','');$('#shared-modal').classList.add('hidden')};
 $('#open-shared').onclick=()=>openShared();$('#close-shared').onclick=closeShared;
 $('#shared-members').onchange=e=>{const id=e.target.closest('li')?.dataset.id;if(!id)return;sharedOrder=e.target.checked?[...sharedOrder,id]:sharedOrder.filter(x=>x!==id);paintSharedMembers()};
 $('#shared-members').onclick=e=>{const b=e.target.closest('[data-move]');if(!b)return;const i=sharedOrder.indexOf(b.closest('li').dataset.id),j=i+Number(b.dataset.move);[sharedOrder[i],sharedOrder[j]]=[sharedOrder[j],sharedOrder[i]];paintSharedMembers()};
-$('#save-shared').onclick=async()=>{const b=$('#save-shared');b.disabled=true;b.textContent='正在检查 Cloudflare…';try{const id=sharedEditing?.id;await call(id?`/shared-domains/${id}`:'/shared-domains',{method:id?'PUT':'POST',body:JSON.stringify({domain:value('#shared-domain'),token:value('#shared-token'),threshold:Number(value('#shared-threshold')),members:sharedOrder})});closeShared();toast('共用域名已保存');await loadShared()}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='保存'}};
+$('#save-shared').onclick=async()=>{const b=$('#save-shared');b.disabled=true;b.textContent='正在检查 Cloudflare…';try{const id=sharedEditing?.id;await call(id?`/shared-domains/${id}`:'/shared-domains',{method:id?'PUT':'POST',body:JSON.stringify({domain:value('#shared-domain'),token:value('#shared-token'),threshold:Number(value('#shared-threshold')),mode:value('#shared-mode'),members:sharedOrder})});closeShared();toast('共用域名已保存');await loadShared()}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='保存'}};
 $('#remove-shared').onclick=async()=>{const target=sharedEditing;if(!await confirmAction(`删除共用域名 ${target.domain}？用这个地址的客户端会立即连不上，各机器自己的域名不受影响。`))return;
   const drop=force=>call(`/shared-domains/${target.id}`,{method:'DELETE',body:JSON.stringify({force})});
   try{try{await drop(false)}catch(e){if(!await confirmAction(`${e.message}。仍要删除？Cloudflare 上的解析记录需要你手动清理。`))return;await drop(true)}closeShared();toast('共用域名已删除');await loadShared()}catch(e){toast(e.message,true)}};
