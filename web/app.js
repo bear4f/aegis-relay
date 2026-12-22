@@ -1344,7 +1344,7 @@ async function loadShared(){
   clearTimeout(sharedTimer);
   if(state.page!=='agents')return;
   if(!document.hidden)try{sharedViews=(await call('/shared-domains')).domains||[];renderShared()}catch{}
-  clearTimeout(sharedTimer);if(sharedViews.length)sharedTimer=setTimeout(loadShared,sharedViews.every(v=>v.current&&!v.cert.issuing)?10_000:4000);
+  clearTimeout(sharedTimer);if(sharedViews.length)sharedTimer=setTimeout(loadShared,4000);
 }
 function sharedSummary(v){
   if(!v.cert.notAfter)return v.cert.error?['danger',`证书申请失败：${v.cert.error}`]:['info','正在申请证书，通常一分钟内完成'];
@@ -1354,19 +1354,24 @@ function sharedSummary(v){
   const at=v.members.findIndex(m=>m.id===v.current);if(at<0)return['info','正在更新解析'];
   const name=v.members[at].name,when=v.changedAt?`${fmtDateTime(v.changedAt)} `:'';
   if(!at)return['on',v.reason==='return'?`${when}主力恢复，已切回`:'主力正常'];
-  return['warn',{down:`${when}上一台连不上，已切到 ${name}`,full:`${when}上一台跑满，新观众改走 ${name}`}[v.reason]||`正在使用备用机器 ${name}`];
+  const back=v.returnMs===null||v.returnMs===undefined?'':v.returnMs>0?`，主力约 ${Math.ceil(v.returnMs/60000)} 分钟后切回`:'，正在切回主力';
+  return['warn',({down:`${when}上一台连不上，已切到 ${name}`,full:`${when}上一台跑满，新观众改走 ${name}`}[v.reason]||`正在使用备用机器 ${name}`)+back];
 }
 function renderShared(){
   const host=$('#shared-panels');host.innerHTML=sharedViews.map(sharedPanel).join('');
   $('#open-shared').hidden=!sharedViews.length&&!state.agents.some(a=>a.transport!=='loopback');
   host.querySelectorAll('[data-shared="edit"]').forEach(b=>b.onclick=()=>openShared(sharedViews.find(v=>v.id===b.closest('article').dataset.id)));
+  host.querySelectorAll('[data-shared="primary"]').forEach(b=>b.onclick=async()=>{b.disabled=true;b.textContent='切换中…';try{
+    const v=await call(`/shared-domains/${b.closest('article').dataset.id}/primary`,{method:'POST',body:JSON.stringify({member:b.dataset.member})}),m=v.members[0];
+    if(v.dnsError)toast(`解析更新失败：${v.dnsError}`,true);else toast(v.current===m.id?`已切到 ${m.name}，新观众约 1 分钟内改走这台`:`已设为主力，${m.name} ${m.full?'现在跑满，有空位后自动切过去':'暂时连不上，恢复后自动切过去'}`);
+    sharedViews=sharedViews.map(x=>x.id===v.id?v:x);renderShared()}catch(e){toast(e.message,true);loadShared()}});
   host.querySelectorAll('[data-shared="retry"]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{await call(`/shared-domains/${b.closest('article').dataset.id}/retry`,{method:'POST',body:'{}'});toast('已重新开始');setTimeout(loadShared,1500)}catch(e){toast(e.message,true)}});
 }
 function sharedPanel(v){
   const [tone,text]=sharedSummary(v),failed=!!(v.cert.error||v.dnsError);
   const row=(m,i)=>{
     const using=m.id===v.current,st=m.installing?['info','正在配置']:!m.healthy?['danger',m.error||'连不上']:m.full?['warn','已跑满']:['on','正常'],pct=m.load===null?null:Math.min(100,Math.round(m.load*100));
-    return`<li${using?' class="using"':''} style="${machineTint(m.id)}"><span class="shared-rank">${i?`备用${v.members.length>2?` ${i}`:''}`:'主力'}</span><strong>${escapeHtml(m.name)}</strong><span class="shared-use">${using?'新观众走这台':''}</span><span class="pill ${st[0]}">${escapeHtml(st[1])}</span><span class="shared-load">${m.capMbps?`${pct===null?'—':pct+'%'}<i><b style="width:${pct||0}%"></b></i>`:'<small>未填带宽上限，不判断跑满</small>'}</span>${m.missing?`<small class="shared-missing">少 ${m.missing} 个节点</small>`:'<small></small>'}</li>`};
+    return`<li${using?' class="using"':''} style="${machineTint(m.id)}"><span class="shared-rank">${i?`备用${v.members.length>2?` ${i}`:''}`:'主力'}</span><strong>${escapeHtml(m.name)}</strong><span class="shared-use">${using?'新观众走这台':m.healthy?`<button class="link-btn" data-shared="primary" data-member="${escapeHtml(m.id)}" type="button">${i?'设为主力':'立即切回'}</button>`:''}</span><span class="pill ${st[0]}">${escapeHtml(st[1])}</span><span class="shared-load">${m.capMbps?`${pct===null?'—':pct+'%'}<i><b style="width:${pct||0}%"></b></i>`:'<small>未填带宽上限，不判断跑满</small>'}</span>${m.missing?`<small class="shared-missing">少 ${m.missing} 个节点</small>`:'<small></small>'}</li>`};
   return`<article class="panel shared-panel" data-id="${escapeHtml(v.id)}"><div class="shared-head"><div><h3>${escapeHtml(v.domain)}</h3><span class="pill ${tone}">${escapeHtml(text)}</span></div><div class="shared-actions">${failed?'<button class="btn" data-shared="retry" type="button">立即重试</button>':''}<button class="btn" data-shared="edit" type="button">设置</button></div></div><ol class="shared-list">${v.members.map(row).join('')}</ol></article>`;
 }
 function paintSharedMembers(){

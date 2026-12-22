@@ -13,20 +13,22 @@ import { SHARED_MULTI_CAPABILITY } from './agent-config.js';
 import { LOCAL_AGENT_ID, normalizeAgentDomain, remoteAgentStatus, routeIdsForAgent } from './agent-registry.js';
 
 export const SHARED_CAPABILITY='shared-domain-v1',MAX_SHARED_DOMAINS=10;
-export const TICK_MS=10_000,FULL_AFTER_MS=60_000,CLEAR_AFTER_MS=180_000,RETURN_AFTER_MS=180_000;
+export const TICK_MS=10_000,WATCH_MS=3_000,RECHECK_MS=1_000,FULL_AFTER_MS=60_000,CLEAR_AFTER_MS=180_000,RETURN_AFTER_MS=180_000;
 const DNS_TTL=60,FAILS_TO_DOWN=2,DNS_REFRESH_MS=10*60_000,CERT_RETRY_MS=[10*60_000,30*60_000,60*60_000,6*60*60_000];
 const NAME=/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 const fail=(message,status=400)=>Object.assign(new Error(message),{status});
 const publicIPv4=value=>net.isIPv4(String(value||''))&&!isPrivateIP(value);
 
 // Pure choice. members keep the admin's order: {id,healthy,full,load,steadySince}. steadySince is when
-// the machine last became both healthy and not full; moving back up the order waits for it to hold.
-export function chooseMember(members,current,now=Date.now()){
+// the machine last became both healthy and not full; moving back up the order waits for it to hold,
+// except when nothing went wrong in the first place (`hold` false): the backup is only in use because
+// it was ready first, or the admin has just changed the order.
+export function chooseMember(members,current,now=Date.now(),hold=true){
   const here=members.find(m=>m.id===current&&m.healthy);
   const open=members.filter(m=>m.healthy&&!m.full);
   if(open.length){
     if(!here||here.full)return open[0].id;
-    const at=members.indexOf(here),better=open.find(m=>members.indexOf(m)<at&&now-m.steadySince>=RETURN_AFTER_MS);
+    const at=members.indexOf(here),better=open.find(m=>members.indexOf(m)<at&&(!hold||now-m.steadySince>=RETURN_AFTER_MS));
     return better?better.id:here.id;
   }
   if(here)return here.id;
@@ -36,7 +38,7 @@ export function chooseMember(members,current,now=Date.now()){
 }
 
 // Asks a machine for the shared name over TLS, exactly as a player would, but by address.
-export function probeEntry(ip,domain,{ca,port=443,timeout=5000}={}){
+export function probeEntry(ip,domain,{ca,port=443,timeout=3000}={}){
   return new Promise(resolve=>{
     let settled=false;const done=error=>{if(settled)return;settled=true;clearTimeout(timer);req.destroy();resolve(error)};
     const req=https.request({host:ip,port,servername:domain,path:'/',method:'GET',headers:{host:domain},agent:false,...(ca?{ca}:{})},res=>{res.resume();done(res.statusCode<400?'':`HTTP ${res.statusCode}`)});
@@ -49,7 +51,7 @@ export function probeEntry(ip,domain,{ca,port=443,timeout=5000}={}){
 export class SharedDomain{
   constructor({id,store,load=()=>null,panelHost=()=>'',cloudflare=token=>new Cloudflare(token),issue=issueCertificate,probe=probeEntry,resolve=host=>dns.resolve4(host),directory=LETS_ENCRYPT,now=()=>Date.now()}){
     Object.assign(this,{id,store,load,panelHost,cloudflare,issue,probe,resolve,directory,now});
-    this.live=new Map();this.ticking=false;this.issuing=false;this.dnsError='';this.dnsAt=0;
+    this.live=new Map();this.ticking=null;this.issuing=false;this.dnsError='';this.dnsAt=0;
   }
   get all(){return this.store.data.sharedDomains}
   get data(){return this.all.find(item=>item.id===this.id)||null}
@@ -87,8 +89,18 @@ export class SharedDomain{
     if(old&&!same)await this.clearDns(old);
     this.assertFree(domain);if(old&&!this.data)throw fail('这个共用域名已被删除',404);
     this.replace({...(same?this.data||old:{id:this.id,acme:old?.acme,createdAt:new Date(this.now()).toISOString()}),domain,token,zoneId:zone.id,zoneName:zone.name,members,threshold});
+    if(members.join()!==old?.members.join())this.data.reason='';
     delete this.data.certFailure;this.dnsAt=0;this.dnsError='';if(!same)this.live.clear();
     this.store.save();this.tick().catch(()=>{});
+    return this.view();
+  }
+  // The admin picks who goes first. It takes effect in this call when that machine can take viewers.
+  async setPrimary(id){
+    const old=this.data;if(!old)throw fail('共用域名不存在',404);
+    if(!old.members.includes(id))throw fail('这台机器不在这个共用域名里');
+    this.replace({...old,members:[id,...old.members.filter(x=>x!==id)],reason:''});this.store.save();
+    this.audit('shared_domain.primary',`${old.domain} ${this.store.data.agents.find(a=>a.id===id)?.name||id}`);
+    await this.ticking?.catch(()=>{});this.dnsAt=0;await this.tick();this.store.save();
     return this.view();
   }
   async clearDns(data){
@@ -136,20 +148,39 @@ export class SharedDomain{
     else if(s.full&&longer!==null&&longer<=limit-.15)s.full=false;
   }
 
-  async tick(){
-    if(!this.data||this.ticking)return;this.ticking=true;
+  tick(){
+    if(!this.data)return Promise.resolve();
+    return this.ticking??=this.run().finally(()=>{this.ticking=null});
+  }
+  async run(){
+    this.maybeIssue();
+    const data=this.data,agents=this.members();for(const agent of agents)this.measure(agent);
+    await Promise.all(agents.map(agent=>this.check(agent)));
+    await this.decide(data,agents);
+  }
+  // Between full rounds only the machine in use is watched, often. Two failures a second apart move
+  // the record at once, on what the last round found out about the others: probing everyone again,
+  // the dead machine included, is what used to make a switch slow.
+  async watch(){
+    const data=this.data,s=data?.current&&this.live.get(data.current);if(!s?.healthy||!data.cert||this.ticking||this.watching)return;
+    const agent=this.members().find(a=>a.id===data.current);if(!agent)return;this.watching=true;
     try{
-      this.maybeIssue();
-      const data=this.data,agents=this.members();for(const agent of agents)this.measure(agent);
-      await Promise.all(agents.map(agent=>this.check(agent)));
-      if(this.data!==data)return;
-      const now=this.now();
-      const list=agents.map(a=>{const s=this.stateOf(a.id),steady=s.healthy&&!s.full;if(!steady)s.steadySince=0;else if(!s.steadySince)s.steadySince=now;return{id:a.id,...s}});
-      // Right after a restart one failed probe is not yet a verdict on the machine in use.
-      if(list.some(m=>m.id===data.current&&!m.known))return;
-      const next=chooseMember(list,data.current||'',now),ip=list.find(m=>m.id===next&&m.healthy)?.ip;
-      if(ip&&(next!==data.current||ip!==data.ip||!data.recordId||now-this.dnsAt>=DNS_REFRESH_MS))await this.point(data,next,ip);
-    }finally{this.ticking=false}
+      await this.check(agent);
+      if(s.fails&&s.healthy){await this.pause(RECHECK_MS);if(this.data===data&&s.healthy)await this.check(agent)}
+      if(s.healthy)return;
+      await this.ticking?.catch(()=>{});
+      if(this.data===data&&!s.healthy&&this.live.get(data.current)===s)await(this.ticking??=this.decide(data,this.members()).finally(()=>{this.ticking=null}));
+    }finally{this.watching=false}
+  }
+  pause(ms){return new Promise(resolve=>setTimeout(resolve,ms))}
+  async decide(data,agents){
+    if(this.data!==data)return;
+    const now=this.now();
+    const list=agents.map(a=>{const s=this.stateOf(a.id),steady=s.healthy&&!s.full;if(!steady)s.steadySince=0;else if(!s.steadySince)s.steadySince=now;return{id:a.id,...s}});
+    // Right after a restart one failed probe is not yet a verdict on the machine in use.
+    if(list.some(m=>m.id===data.current&&!m.known))return;
+    const next=chooseMember(list,data.current||'',now,!!data.reason),ip=list.find(m=>m.id===next&&m.healthy)?.ip;
+    if(ip&&(next!==data.current||ip!==data.ip||!data.recordId||now-this.dnsAt>=DNS_REFRESH_MS))await this.point(data,next,ip);
   }
   async point(data,id,ip){
     const record={type:'A',name:data.domain,content:ip,ttl:DNS_TTL,proxied:false,comment:RECORD_COMMENT},cf=this.cloudflare(data.token);
@@ -160,7 +191,7 @@ export class SharedDomain{
       if(this.data!==data){if(this.data?.domain!==data.domain)await cf.remove(data.zoneId,saved.id);return}
       this.dnsError='';this.dnsAt=this.now();
       if(data.current!==id||data.ip!==ip||data.recordId!==saved.id){
-        const from=data.current,why=from&&from!==id?this.stateOf(from):null;
+        const from=data.current,why=from&&from!==id&&(data.reason||data.members.indexOf(from)<data.members.indexOf(id))?this.stateOf(from):null;
         Object.assign(data,{current:id,ip,recordId:saved.id,changedAt:new Date(this.now()).toISOString(),reason:!why?'':!why.healthy?'down':why.full?'full':'return'});
         const name=key=>this.store.data.agents.find(a=>a.id===key)?.name||key;
         this.audit('shared_domain.switched',`${data.domain} ${from?`${name(from)} -> `:''}${name(id)}${data.reason?` (${data.reason})`:''}`);
@@ -197,8 +228,8 @@ export class SharedDomain{
   // Everything the admin page needs, and none of the secrets.
   view(){
     const data=this.data;if(!data)return null;
-    const members=this.members(),sets=members.map(a=>new Set(routeIdsForAgent(this.store.data,a.id))),all=new Set(sets.flatMap(s=>[...s]));
-    return{id:data.id,domain:data.domain,zoneName:data.zoneName,threshold:data.threshold,tokenSet:true,current:data.current||'',ip:data.ip||'',changedAt:data.changedAt||'',reason:data.reason||'',dnsError:this.dnsError,
+    const members=this.members(),primary=members[0]&&this.stateOf(members[0].id),sets=members.map(a=>new Set(routeIdsForAgent(this.store.data,a.id))),all=new Set(sets.flatMap(s=>[...s]));
+    return{id:data.id,domain:data.domain,zoneName:data.zoneName,threshold:data.threshold,tokenSet:true,current:data.current||'',ip:data.ip||'',changedAt:data.changedAt||'',reason:data.reason||'',returnMs:primary?.steadySince&&data.current&&data.current!==members[0].id?Math.max(0,RETURN_AFTER_MS-(this.now()-primary.steadySince)):null,dnsError:this.dnsError,
       cert:{notAfter:data.cert?.notAfter||'',issuing:this.issuing,error:data.certFailure?.message||'',retryAt:data.certFailure?.retryAt||''},
       members:members.map((a,i)=>{const s=this.stateOf(a.id),host=a.sharedStatus;return{id:a.id,name:a.name,healthy:s.healthy,full:s.full,load:s.load??null,capMbps:Number(a.bandwidthMbps||0),error:host?.state==='failed'?host.message:s.error,installing:['pending','applying'].includes(host?.state),missing:all.size-sets[i].size}})};
   }
@@ -221,7 +252,8 @@ export class SharedDomains{
     const item=this.open(randomToken(9));await item.configure(input);this.items.push(item);return item.view();
   }
   async remove(id,options){await this.get(id).remove(options);this.items=this.items.filter(item=>item.id!==id)}
-  start(){const tick=()=>{for(const item of this.items)item.tick().catch(()=>{})};this.timer=setInterval(tick,TICK_MS);this.timer.unref?.();tick()}
+  start(){const tick=()=>{for(const item of this.items)item.tick().catch(()=>{})};this.timer=setInterval(tick,TICK_MS);this.timer.unref?.();
+    this.watcher=setInterval(()=>{for(const item of this.items)item.watch().catch(()=>{})},WATCH_MS);this.watcher.unref?.();tick()}
   view(){return this.items.map(item=>item.view()).filter(Boolean)}
   baseUrls(routeId){return this.items.map(item=>item.baseUrlFor(routeId)).filter(Boolean)}
   // One site keeps the original bundle shape, so machines on the first release go on working and
