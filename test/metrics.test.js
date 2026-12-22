@@ -166,3 +166,44 @@ test("a player's stop report retires its lingering streams at once, by device, n
     other(206,0);next(206,0);anon(206,0);
   }finally{Date.now=realNow;clearInterval(metrics.sampler);clearTimeout(metrics.stopTimer);}
 });
+
+// The four ways a viewer kept downloading while the panel read zero.
+const liveRig=()=>{let now=0;const real=Date.now,base=real();Date.now=()=>base+now;const m=new Metrics({data:{},save(){}},{clock:()=>now});
+  return{m,adv:ms=>now+=ms,end(){Date.now=real;clearInterval(m.sampler);clearTimeout(m.stopTimer)}}};
+const route1={id:'n',alias:'n'},MB=1024*1024;
+
+test('a player that drops each request and continues from where it got to reads at its real rate',()=>{
+  const {m,adv,end}=liveRig();try{
+    const big=m.begin(route1,{playback:true});big.addBytes(30*MB);for(let i=0;i<3;i++){adv(1000);big.addBytes(MB/2);m.sample(1000)}big.clientAborted();big(499);
+    const rates=[];let at=0;
+    // 6 MB sent each second, of which the player took 3 MB before asking for the next part
+    for(let i=0;i<10;i++){const d=m.begin(route1,{playback:true,viewer:{device:'tv'},resource:'/Videos/1/stream',offset:at});d.addBytes(6*MB);adv(900);d.clientAborted();d(499);at+=3*MB;adv(100);m.sample(1000);rates.push(m.liveView().totalMbps)}
+    for(const r of rates.slice(2))assert.ok(r>20&&r<30,`rates ${rates}`);
+  }finally{end()}
+});
+test('a seek beyond what was sent, or another device, credits nothing',()=>{
+  const {m,adv,end}=liveRig();try{
+    const probe=(device,offset)=>{const d=m.begin(route1,{playback:true,viewer:{device},resource:'/Videos/1/stream',offset});d.addBytes(3*MB);adv(200);d.clientAborted();d(499)};
+    probe('tv',0);probe('tv',900*MB);probe('phone',MB);adv(600);m.sample(1000);
+    assert.equal(m.liveView().totalMbps,0);
+  }finally{end()}
+});
+test('a stream that keeps pulling after a stop report counts again; one only draining buffers does not',()=>{
+  const {m,adv,end}=liveRig();try{
+    const v={device:'',ip:'10.0.0.9'},a=m.begin(route1,{playback:true,viewer:v}),b=m.begin(route1,{playback:true,viewer:v});
+    const tick=(x,y)=>{a.addBytes(x*MB);b.addBytes(y*MB);adv(1000);m.sample(1000)};
+    for(let i=0;i<4;i++)tick(2,2);
+    m.playbackStopped(route1,v);assert.equal(m.liveView().active,0);
+    tick(2,2);tick(2,1);assert.equal(m.liveView().totalMbps,0);
+    for(let i=0;i<6;i++)tick(2,0);
+    assert.equal(m.liveView().active,1);assert.ok(m.liveView().totalMbps>12&&m.liveView().totalMbps<20,String(m.liveView().totalMbps));
+    a(200);b(200);assert.equal(m.liveView().active,0);
+  }finally{end()}
+});
+test('media on an unknown path starts the sampler and counts as a stream',()=>{
+  const {m,adv,end}=liveRig();try{
+    const d=m.begin(route1,{playback:false});assert.equal(m.sampler,null);d.media();d.media();assert.ok(m.sampler);
+    for(let i=0;i<4;i++){d.addBytes(2*MB);adv(1000);m.sample(1000)}
+    assert.equal(m.liveView().active,1);assert.ok(m.liveView().totalMbps>12);d(200);assert.equal(m.liveView().active,0);
+  }finally{end()}
+});

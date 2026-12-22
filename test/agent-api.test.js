@@ -133,8 +133,10 @@ test('the one-second live rate is signed, sanitized and reported to the panel at
   const api=new AgentApi({store,version:'1.0.0',onLive:()=>heard++}),issued=issueEnrollment(data,{name:'SJC'}),sign=crypto.generateKeyPairSync('ed25519'),box=crypto.generateKeyPairSync('x25519');
   const enrollResponse=response();await api.handle(request('/api/agent/v1/enroll',JSON.stringify({protocolVersion:1,requestNonce:'enrollment-request-nonce',token:issued.token,agent:{signPublicKey:publicDer(sign.publicKey),boxPublicKey:publicDer(box.publicKey),agentVersion:'1.0.0',capabilities:[]},machine:{hostname:'sjc'}}),{'content-type':'application/json'}),enrollResponse);
   const agentId=JSON.parse(enrollResponse.raw).agentId,body=JSON.stringify({totalMbps:96.44,active:2,nodes:[{id:'n1',currentMbps:96.44,active:2},{id:'n2',currentMbps:-5,active:'x'},{bad:true}]});
+  data.agents[0].lastSeen='2020-01-01T00:00:00.000Z';
   const res=response();await api.handle(request('/api/agent/v1/live',body,{'content-type':'application/json',...signedHeaders({method:'POST',path:'/api/agent/v1/live',agentId,privateKey:sign.privateKey,body:Buffer.from(body),nonce:'live-nonce-0123456789ab'})}),res);
   assert.equal(res.status,200);assert.equal(heard,1);
+  assert.ok(Date.now()-Date.parse(data.agents[0].lastSeen)<5000,'a live report proves the machine is up');
   const live=data.agents[0].live;assert.equal(live.totalMbps,96.4);assert.deepEqual(live.nodes,[{id:'n1',currentMbps:96.4,active:2},{id:'n2',currentMbps:0,active:0}]);assert.ok(liveFresh(data.agents[0]));
   assert.equal(liveFresh({live:{at:Date.now()-5000}}),false);
   // unsigned pushes are refused
@@ -161,4 +163,9 @@ test('a panel-requested update is offered on check-in until the host reports it 
   assert.match(main,/fs\.existsSync\(UPDATE_READY_FILE\)\?\['host-update-v1'\]/);
   assert.match(host,/rm -f "\$REQUEST"\nprintf/);assert.match(host,/\/usr\/local\/bin\/aegis-relay-agent update/);
   assert.match(upgrade,/aegis-relay-agent-update\.path/);assert.match(upgrade,/host-update-ready/);
+});
+
+test('agent calls to the panel are bounded and a failed check-in is retried within seconds',()=>{
+  const main=fs.readFileSync(new URL('../src/agent-main.js',import.meta.url),'utf8');
+  assert.match(main,/signal:AbortSignal\.timeout\(timeoutMs\)/);assert.match(main,/metrics\.liveView\(\),3_000\)/);assert.match(main,/Math\.min\(60_000,2_000\*2\*\*/);
 });

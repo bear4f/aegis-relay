@@ -249,7 +249,8 @@ export class AgentApi {
       if(req.method==='POST'&&url.pathname==='/api/agent/v1/live'){
         const {raw,parsed}=await readBody(req),verified=this.verify(req,url,raw);requestNonce=verified.nonce;
         const live=cleanLive(parsed);if(!live)throw Object.assign(new Error('invalid live rate'),{status:400,nonce:requestNonce});
-        verified.agent.live={...live,at:Date.now()};try{this.onLive?.(verified.agent)}catch{}
+        // A live report is proof the machine is up, even while its slower check-in is retrying.
+        verified.agent.live={...live,at:Date.now()};verified.agent.lastSeen=new Date().toISOString();try{this.onLive?.(verified.agent)}catch{}
         return this.send(res,200,{ok:true},requestNonce);
       }
       if(req.method==='GET'&&url.pathname==='/api/agent/v1/config'){
