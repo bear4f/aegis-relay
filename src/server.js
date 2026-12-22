@@ -70,7 +70,7 @@ const telemetryListeners=new Set();
 const rateListeners=new Set();
 const probeTraffic = new ProbeTraffic({store});
 // The network card also carries whatever else runs on the machine, so the larger figure decides when it is full.
-const sharedDomains = new SharedDomains({store,over:id=>probeTraffic.over(id),panelHost:()=>baseHostname(cfg.publicBaseUrl),directory:process.env.ACME_DIRECTORY||undefined,load:agent=>{const v=newerLive(agent)?.totalMbps??agent.telemetry?.perf?.currentMbps;const own=Number.isFinite(Number(v))?Number(v):null,card=probeTraffic.mbps(agent.id);return card===null?own:Math.max(own??0,card)}});
+const sharedDomains = new SharedDomains({store,over:id=>probeTraffic.over(id),left:id=>probeTraffic.left(id),panelHost:()=>baseHostname(cfg.publicBaseUrl),directory:process.env.ACME_DIRECTORY||undefined,load:agent=>{const v=newerLive(agent)?.totalMbps??agent.telemetry?.perf?.currentMbps;const own=Number.isFinite(Number(v))?Number(v):null,card=probeTraffic.mbps(agent.id);return card===null?own:Math.max(own??0,card)}});
 const agentApi = new AgentApi({store,version:APP_VERSION,sharedDomain:sharedDomains,onTelemetry:()=>{for(const fn of telemetryListeners)fn()},onLive:()=>{for(const fn of rateListeners)fn()}});
 const metrics = new Metrics(store);
 metrics.onTick(()=>{for(const fn of rateListeners)fn()});

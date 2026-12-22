@@ -94,3 +94,9 @@ test('a used-up machine gives way even to a busy one, and stays only when all ar
   assert.equal(chooseMember([m('a',true,false),m('b',false,true)],'b'),'b');
   assert.equal(chooseMember([m('a',true,false),m('b',true,false)],'a'),'a');
 });
+
+test('the share left counts towards the amount set, and is unknown without a reading',async()=>{
+  const t=setup([node(1,'BWG US DC6',200,500),node(2,'Saltyfish SJC',186,0)]);assert.equal(t.probe.left('a'),1);
+  await t.probe.configure({url:'s.example.com',machines:[{id:'a',node:'1',cut:{value:80,unit:'%'}},{id:'b',node:'2',cut:null}]});
+  assert.equal(t.probe.left('a'),.5);assert.equal(t.probe.left('b'),1);assert.equal(t.make().left('a'),null);
+});
