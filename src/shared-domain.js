@@ -1,0 +1,192 @@
+// One public name served by several machines, primary/backup. The panel owns the Cloudflare A record
+// (DNS only, short TTL) and the certificate; every member machine serves the name with that same
+// certificate. The record points at the first machine in the admin's order that answers for the name
+// and still has room, so a dead primary is replaced and a saturated one stops taking new viewers.
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import https from 'node:https';
+import net from 'node:net';
+import { Cloudflare, RECORD_COMMENT } from './cloudflare.js';
+import { issueCertificate, LETS_ENCRYPT, newAccountKey } from './acme.js';
+import { isPrivateIP } from './security.js';
+import { LOCAL_AGENT_ID, normalizeAgentDomain, remoteAgentStatus, routeIdsForAgent } from './agent-registry.js';
+
+export const SHARED_CAPABILITY='shared-domain-v1';
+export const TICK_MS=10_000,FULL_AFTER_MS=60_000,CLEAR_AFTER_MS=180_000,RETURN_AFTER_MS=180_000;
+const DNS_TTL=60,FAILS_TO_DOWN=2,DNS_REFRESH_MS=10*60_000,CERT_RETRY_MS=[10*60_000,30*60_000,60*60_000,6*60*60_000];
+const NAME=/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const fail=(message,status=400)=>Object.assign(new Error(message),{status});
+const publicIPv4=value=>net.isIPv4(String(value||''))&&!isPrivateIP(value);
+
+// Pure choice. members keep the admin's order: {id,healthy,full,load,steadySince}. steadySince is when
+// the machine last became both healthy and not full; moving back up the order waits for it to hold.
+export function chooseMember(members,current,now=Date.now()){
+  const here=members.find(m=>m.id===current&&m.healthy);
+  const open=members.filter(m=>m.healthy&&!m.full);
+  if(open.length){
+    if(!here||here.full)return open[0].id;
+    const at=members.indexOf(here),better=open.find(m=>members.indexOf(m)<at&&now-m.steadySince>=RETURN_AFTER_MS);
+    return better?better.id:here.id;
+  }
+  if(here)return here.id;
+  // Everyone reachable is full: the least loaded one. Nobody reachable: leave the record alone.
+  const alive=members.filter(m=>m.healthy).sort((a,b)=>(a.load??0)-(b.load??0));
+  return alive[0]?.id||current||'';
+}
+
+// Asks a machine for the shared name over TLS, exactly as a player would, but by address.
+export function probeEntry(ip,domain,{ca,port=443,timeout=5000}={}){
+  return new Promise(resolve=>{
+    let settled=false;const done=error=>{if(settled)return;settled=true;clearTimeout(timer);req.destroy();resolve(error)};
+    const req=https.request({host:ip,port,servername:domain,path:'/',method:'GET',headers:{host:domain},agent:false,...(ca?{ca}:{})},res=>{res.resume();done(res.statusCode<400?'':`HTTP ${res.statusCode}`)});
+    const timer=setTimeout(()=>done('连接超时，请检查 443 端口'),timeout);
+    req.on('error',error=>done(/CERT|certificate|altname|self.signed/i.test(`${error.code} ${error.message}`)?'证书未就绪':error.code==='ECONNREFUSED'?'443 端口未开放':String(error.code||error.message).slice(0,80)));
+    req.end();
+  });
+}
+
+export class SharedDomain{
+  constructor({store,load=()=>null,panelHost=()=>'',cloudflare=token=>new Cloudflare(token),issue=issueCertificate,probe=probeEntry,resolve=host=>dns.resolve4(host),directory=LETS_ENCRYPT,now=()=>Date.now()}){
+    Object.assign(this,{store,load,panelHost,cloudflare,issue,probe,resolve,directory,now});
+    this.live=new Map();this.ticking=false;this.issuing=false;this.dnsError='';this.dnsAt=0;
+  }
+  get data(){return this.store.data.sharedDomain||null}
+  members(){const data=this.data;return data?data.members.map(id=>this.store.data.agents.find(a=>a.id===id&&a.id!==LOCAL_AGENT_ID&&a.state!=='revoked')).filter(Boolean):[]}
+  start(){this.timer=setInterval(()=>this.tick().catch(()=>{}),TICK_MS);this.timer.unref?.();this.tick().catch(()=>{})}
+  audit(action,detail){this.store.audit(action,'panel',detail)}
+
+  async configure(input={}){
+    const old=this.data;let domain;try{domain=normalizeAgentDomain(input.domain||old?.domain||'')}catch{throw fail('共用域名格式无效')}
+    if(!NAME.test(domain))throw fail('请填写完整域名，例如 us.example.com');
+    if(domain===String(this.panelHost()||'').toLowerCase())throw fail('共用域名不能与面板域名相同');
+    if(this.store.data.agents.some(a=>[a.domain,a.desiredDomain].includes(domain)))throw fail('这个域名已被某台机器单独使用，请换一个');
+    const members=[...new Set(Array.isArray(input.members)?input.members.map(String):[])];
+    if(members.length<2||members.length>16)throw fail('请至少选择两台机器');
+    for(const id of members){const agent=this.store.data.agents.find(a=>a.id===id&&a.id!==LOCAL_AGENT_ID);if(!agent)throw fail('选择的机器不存在');if(!(agent.capabilities||[]).includes(SHARED_CAPABILITY))throw fail(`「${agent.name}」需要先更新代理程序`)}
+    const threshold=Math.round(Number(input.threshold??old?.threshold??90));if(!(threshold>=50&&threshold<=100))throw fail('满载阈值应在 50–100% 之间');
+    const typed=String(input.token||'').trim();if(typed&&!/^[A-Za-z0-9_-]{20,200}$/.test(typed))throw fail('Cloudflare 令牌格式无效');
+    const token=typed||old?.token;if(!token)throw fail('请填写 Cloudflare API 令牌');
+    const same=old?.domain===domain;let zone={id:old?.zoneId,name:old?.zoneName};
+    if(!same||typed){
+      const cf=this.cloudflare(token);zone=await cf.zoneFor(domain);
+      const taken=(await cf.records(zone.id,domain)||[]).filter(r=>['A','AAAA','CNAME'].includes(r.type)&&!(same&&r.id===old.recordId)&&r.comment!==RECORD_COMMENT);
+      if(taken.length)throw fail(`${domain} 在 Cloudflare 上已有 ${taken[0].type} 记录，请先删除它`,409);
+    }
+    if(old&&!same)await this.clearDns(old);
+    this.store.data.sharedDomain={...(same?old:{acme:old?.acme,createdAt:new Date(this.now()).toISOString()}),domain,token,zoneId:zone.id,zoneName:zone.name,members,threshold};
+    delete this.data.certFailure;this.dnsAt=0;this.dnsError='';if(!same)this.live.clear();
+    this.store.save();this.tick().catch(()=>{});
+    return this.view();
+  }
+  async clearDns(data){
+    const cf=this.cloudflare(data.token);
+    for(const r of await cf.records(data.zoneId,data.domain)||[])if(r.type==='A'&&(r.id===data.recordId||r.comment===RECORD_COMMENT))await cf.remove(data.zoneId,r.id);
+  }
+  // Dropping the token first would leave a record nobody manages, so a Cloudflare failure stops the
+  // removal unless the admin insists (for instance because the token has already been revoked).
+  async remove({force=false}={}){
+    const data=this.data;if(!data)return;
+    try{await this.clearDns(data)}catch(error){if(!force)throw error}
+    delete this.store.data.sharedDomain;this.live.clear();this.store.save();
+  }
+
+  // What a member machine must serve; null for everyone else.
+  bundleFor(agent){
+    const data=this.data;if(!data?.cert||!data.members.includes(agent.id))return null;
+    return{kind:'shared-domain',revision:1,hash:this.bundleHash(data),domain:data.domain,cert:data.cert.cert,key:data.cert.key};
+  }
+  bundleHash(data){return crypto.createHash('sha256').update(`${data.domain}\n${data.cert.cert}`).digest('base64url')}
+  // The address to hand out for a node: only once the record is live and every member serves the node.
+  baseUrlFor(routeId){const data=this.data,members=this.members();return data?.current&&data.recordId&&members.length&&members.every(a=>routeIdsForAgent(this.store.data,a.id).includes(routeId))?`https://${data.domain}`:''}
+
+  stateOf(id){let s=this.live.get(id);if(!s){s={known:false,healthy:false,fails:0,error:'',ip:'',samples:[],full:false,steadySince:0};this.live.set(id,s)}return s}
+  async addresses(agent,last){
+    const out=[last],host=String(agent.domain||'');
+    if(net.isIPv4(host))out.push(host);else if(host)try{out.push(...await this.resolve(host))}catch{}
+    out.push(agent.publicIp);return[...new Set(out)].filter(publicIPv4).slice(0,4);
+  }
+  async check(agent){
+    const s=this.stateOf(agent.id),data=this.data;let error=data.cert?'':'等待证书';
+    if(data.cert){const list=await this.addresses(agent,s.ip);error='未找到公网 IP';for(const ip of list){error=await this.probe(ip,data.domain);if(!error){s.ip=ip;break}}}
+    if(!error){s.fails=0;s.known=s.healthy=true;s.error=''}
+    else{s.error=error;if(++s.fails>=FAILS_TO_DOWN){s.known=true;s.healthy=false}}
+  }
+  // Full means a minute above the threshold; room again means three minutes clearly below it. Video
+  // arrives in bursts, so both look at averages rather than at single readings.
+  measure(agent){
+    const s=this.stateOf(agent.id),now=this.now(),cap=Number(agent.bandwidthMbps||0),mbps=remoteAgentStatus(agent,now)==='online'?this.load(agent):null;
+    if(!cap||mbps===null){s.samples=[];s.full=false;s.load=null;return}
+    s.samples=s.samples.filter(x=>now-x.at<=CLEAR_AFTER_MS);s.samples.push({at:now,v:mbps/cap});
+    const mean=ms=>{const w=s.samples.filter(x=>now-x.at<=ms);return now-s.samples[0].at>=ms-TICK_MS*1.5?w.reduce((n,x)=>n+x.v,0)/w.length:null};
+    const limit=this.data.threshold/100,minute=mean(FULL_AFTER_MS),longer=mean(CLEAR_AFTER_MS);s.load=mbps/cap;
+    if(!s.full&&minute!==null&&minute>=limit){s.full=true;s.samples=[{at:now,v:mbps/cap}]}
+    else if(s.full&&longer!==null&&longer<=limit-.15)s.full=false;
+  }
+
+  async tick(){
+    if(!this.data||this.ticking)return;this.ticking=true;
+    try{
+      this.maybeIssue();
+      const data=this.data,agents=this.members();for(const agent of agents)this.measure(agent);
+      await Promise.all(agents.map(agent=>this.check(agent)));
+      if(this.data!==data)return;
+      const now=this.now();
+      const list=agents.map(a=>{const s=this.stateOf(a.id),steady=s.healthy&&!s.full;if(!steady)s.steadySince=0;else if(!s.steadySince)s.steadySince=now;return{id:a.id,...s}});
+      // Right after a restart one failed probe is not yet a verdict on the machine in use.
+      if(list.some(m=>m.id===data.current&&!m.known))return;
+      const next=chooseMember(list,data.current||'',now),ip=list.find(m=>m.id===next&&m.healthy)?.ip;
+      if(ip&&(next!==data.current||ip!==data.ip||!data.recordId||now-this.dnsAt>=DNS_REFRESH_MS))await this.point(data,next,ip);
+    }finally{this.ticking=false}
+  }
+  async point(data,id,ip){
+    const record={type:'A',name:data.domain,content:ip,ttl:DNS_TTL,proxied:false,comment:RECORD_COMMENT},cf=this.cloudflare(data.token);
+    try{
+      let saved=null;
+      if(data.recordId)try{saved=await cf.update(data.zoneId,data.recordId,record)}catch(error){if(error.status!==404)throw error}
+      if(!saved){const mine=(await cf.records(data.zoneId,data.domain)||[]).find(r=>r.type==='A'&&r.comment===RECORD_COMMENT);saved=mine?await cf.update(data.zoneId,mine.id,record):await cf.create(data.zoneId,record)}
+      if(this.data!==data){if(this.data?.domain!==data.domain)await cf.remove(data.zoneId,saved.id);return}
+      this.dnsError='';this.dnsAt=this.now();
+      if(data.current!==id||data.ip!==ip||data.recordId!==saved.id){
+        const from=data.current,why=from&&from!==id?this.stateOf(from):null;
+        Object.assign(data,{current:id,ip,recordId:saved.id,changedAt:new Date(this.now()).toISOString(),reason:!why?'':!why.healthy?'down':why.full?'full':'return'});
+        const name=key=>this.store.data.agents.find(a=>a.id===key)?.name||key;
+        this.audit('shared_domain.switched',`${data.domain} ${from?`${name(from)} -> `:''}${name(id)}${data.reason?` (${data.reason})`:''}`);
+      }
+    }catch(error){this.dnsError=String(error.message||'更新解析失败').slice(0,240);this.dnsAt=this.now()-DNS_REFRESH_MS+30_000}
+  }
+
+  certDue(data,now=this.now()){
+    if(!data.cert)return true;
+    const end=Date.parse(data.cert.notAfter),start=Date.parse(data.cert.notBefore);return end-now<(end-start)/3;
+  }
+  maybeIssue(){
+    const data=this.data;if(this.issuing||!data||!this.certDue(data)||Date.parse(data.certFailure?.retryAt||'')>this.now())return;
+    this.issuing=true;this.issuePromise=this.renew(data).finally(()=>{this.issuing=false});
+  }
+  async renew(data){
+    try{
+      if(!data.acme||data.acme.directory!==this.directory)data.acme={key:newAccountKey(),kid:'',directory:this.directory};
+      const cf=this.cloudflare(data.token);
+      const result=await this.issue({domain:data.domain,email:this.store.data.settings?.certificateEmail||'',accountKey:data.acme.key,kid:data.acme.kid,directory:this.directory,
+        setTxt:async(name,value)=>{const record=await cf.create(data.zoneId,{type:'TXT',name,content:`"${value}"`,ttl:60,comment:RECORD_COMMENT});return()=>cf.remove(data.zoneId,record.id)}});
+      // The admin may have edited the settings meanwhile; the certificate belongs to the name.
+      const now=this.data;if(now?.domain!==data.domain)return;
+      const {kid,...cert}=result;now.cert=cert;now.acme={...data.acme,kid};delete now.certFailure;
+      this.audit('shared_domain.certificate',`${data.domain} until ${cert.notAfter}`);
+    }catch(error){
+      const now=this.data;if(now?.domain!==data.domain)return;
+      const count=(now.certFailure?.count||0)+1;now.acme=data.acme;now.certFailure={count,message:String(error.message||'申请失败').slice(0,300),retryAt:new Date(this.now()+CERT_RETRY_MS[Math.min(count,CERT_RETRY_MS.length)-1]).toISOString()};
+      this.audit('shared_domain.certificate_failed',now.certFailure.message);
+    }
+  }
+  retry(){if(this.data){delete this.data.certFailure;this.dnsAt=0;this.tick().catch(()=>{})}}
+
+  // Everything the admin page needs, and none of the secrets.
+  view(){
+    const data=this.data;if(!data)return{configured:false};
+    const members=this.members(),sets=members.map(a=>new Set(routeIdsForAgent(this.store.data,a.id))),all=new Set(sets.flatMap(s=>[...s]));
+    return{configured:true,domain:data.domain,zoneName:data.zoneName,threshold:data.threshold,tokenSet:true,current:data.current||'',ip:data.ip||'',changedAt:data.changedAt||'',reason:data.reason||'',dnsError:this.dnsError,
+      cert:{notAfter:data.cert?.notAfter||'',issuing:this.issuing,error:data.certFailure?.message||'',retryAt:data.certFailure?.retryAt||''},
+      members:members.map((a,i)=>{const s=this.stateOf(a.id),host=a.sharedStatus;return{id:a.id,name:a.name,healthy:s.healthy,full:s.full,load:s.load??null,capMbps:Number(a.bandwidthMbps||0),error:host?.state==='failed'?host.message:s.error,installing:['pending','applying'].includes(host?.state),missing:all.size-sets[i].size}})};
+  }
+}

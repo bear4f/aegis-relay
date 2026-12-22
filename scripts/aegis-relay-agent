@@ -73,10 +73,13 @@ do_uninstall(){
     rm -f /etc/systemd/system/aegis-relay-agent-domain.path /etc/systemd/system/aegis-relay-agent-domain.service
     systemctl disable --now aegis-relay-agent-update.path 2>/dev/null || true
     rm -f /etc/systemd/system/aegis-relay-agent-update.path /etc/systemd/system/aegis-relay-agent-update.service
+    systemctl disable --now aegis-relay-agent-shared.path 2>/dev/null || true
+    rm -f /etc/systemd/system/aegis-relay-agent-shared.path /etc/systemd/system/aegis-relay-agent-shared.service
     systemctl daemon-reload 2>/dev/null || true
   fi
-  if [ -e /etc/nginx/sites-enabled/aegis-relay-agent.conf ]; then
-    rm -f /etc/nginx/sites-enabled/aegis-relay-agent.conf
+  if [ -e /etc/nginx/sites-enabled/aegis-relay-agent.conf ] || [ -e /etc/nginx/sites-enabled/aegis-relay-agent.shared.conf ]; then
+    rm -f /etc/nginx/sites-enabled/aegis-relay-agent.conf /etc/nginx/sites-enabled/aegis-relay-agent.shared.conf
+    rm -rf /etc/aegis-relay-agent
     nginx -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null || true
   fi
   cd /; rm -rf -- "$INSTALL_DIR"

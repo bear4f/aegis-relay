@@ -75,6 +75,33 @@ EOF
   systemctl enable --now aegis-relay-agent-update.path
   printf '1\n' > "$INSTALL_DIR/data/host-update-ready"; chmod 644 "$INSTALL_DIR/data/host-update-ready"
 fi
+# Shared domain: the agent drops the certificate the panel issued; this unit installs the Nginx site.
+if command -v systemctl >/dev/null 2>&1; then
+  install -m 0755 "$TMP_DIR/source/scripts/agent-host-shared-domain.sh" "$INSTALL_DIR/agent-host-shared-domain.sh"
+  cat > /etc/systemd/system/aegis-relay-agent-shared.service <<EOF
+[Unit]
+Description=AegisRelay agent shared domain site
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh $INSTALL_DIR/agent-host-shared-domain.sh
+EOF
+  cat > /etc/systemd/system/aegis-relay-agent-shared.path <<EOF
+[Unit]
+Description=Watch AegisRelay agent shared domain requests
+
+[Path]
+PathExists=$INSTALL_DIR/data/host-shared-request.json
+Unit=aegis-relay-agent-shared.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now aegis-relay-agent-shared.path
+  printf '1\n' > "$INSTALL_DIR/data/host-shared-ready"; chmod 644 "$INSTALL_DIR/data/host-shared-ready"
+fi
 cd "$INSTALL_DIR"; docker build -f Dockerfile.agent -t aegis-relay-agent:local .
 compose(){ if docker compose version >/dev/null 2>&1; then docker compose -f compose.agent.yml "$@"; else docker-compose -f compose.agent.yml "$@"; fi; }
 # Parse-check the freshly downloaded Compose file BEFORE touching the running container. The recovery

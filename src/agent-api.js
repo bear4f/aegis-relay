@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { b64u, randomToken, RateLimiter, requestIp, timingEqual } from './security.js';
+import { b64u, isPrivateIP, randomToken, RateLimiter, requestIp, timingEqual } from './security.js';
 import { ensurePanelSigningIdentity } from './snapshot.js';
 import { compileAgentDesiredSnapshot } from './snapshot.js';
 import { LOCAL_AGENT_ID, normalizeAgentDomain, replaceAgentDeployments } from './agent-registry.js';
@@ -130,7 +130,8 @@ function importPanelPrivate(identity) { return crypto.createPrivateKey({key:Buff
 function baseHeaders(extra={}) { return {'cache-control':'no-store','content-type':'application/json; charset=utf-8','x-content-type-options':'nosniff','referrer-policy':'no-referrer',...extra}; }
 
 export class AgentApi {
-  constructor({store,version='0.0.0',onTelemetry=null,onLive=null}) {
+  constructor({store,version='0.0.0',onTelemetry=null,onLive=null,sharedDomain=null}) {
+    this.sharedDomain=sharedDomain;
     this.onTelemetry=typeof onTelemetry==='function'?onTelemetry:null;this.onLive=typeof onLive==='function'?onLive:null;
     this.store=store;this.version=version;this.panelIdentity=ensurePanelSigningIdentity(store);this.nonces=new Map();
     // Enrollment is the only unauthenticated agent endpoint. Tokens are 32-byte digests so guessing
@@ -219,6 +220,8 @@ export class AgentApi {
       if(req.method==='POST'&&url.pathname==='/api/agent/v1/check-in'){
         const {raw,parsed}=await readBody(req),verified=this.verify(req,url,raw);requestNonce=verified.nonce;
         const agent=verified.agent,at=new Date().toISOString();agent.lastSeen=at;agent.updatedAt=at;agent.agentVersion=String(parsed.agentVersion||agent.agentVersion||'unknown').slice(0,32);agent.agentBuild=isBuildId(parsed.agentBuild)?parsed.agentBuild:'';agent.applyState=['active','waiting','error'].includes(parsed.applyState)?parsed.applyState:'waiting';agent.proxyHealthy=parsed.proxyHealthy===true;agent.appliedRevision=Number.isSafeInteger(parsed.currentRevision)?Math.max(0,parsed.currentRevision):Number(agent.appliedRevision||0);agent.capabilities=cleanCapabilities(parsed.capabilities);agent.reportedDomain=normalizeAgentDomain(parsed.domain||'');agent.proxyMode=cleanProxyMode(parsed.proxyMode)||agent.proxyMode||(agent.domain?'domain':'ip');if(parsed.domainStatus&&typeof parsed.domainStatus==='object'){const d=parsed.domainStatus,mode=cleanProxyMode(d.mode)||'domain';agent.domainStatus={requestId:String(d.requestId||'').slice(0,80),state:['pending','applying','active','failed'].includes(d.state)?d.state:'failed',mode,desiredDomain:normalizeAgentDomain(d.desiredDomain||''),currentDomain:normalizeAgentDomain(d.currentDomain||''),message:String(d.message||'').slice(0,500),updatedAt:String(d.updatedAt||'').slice(0,40)};if(agent.domainStatus.state==='active'){agent.proxyMode=mode;agent.domain=agent.domainStatus.currentDomain||(mode==='ip'?agent.reportedDomain:agent.domain)||'';if(mode==='ip'){if(agent.desiredMode==='ip')delete agent.desiredMode;}else if(agent.desiredDomain===agent.domain){delete agent.desiredDomain;delete agent.desiredMode;}}}else if(agent.reportedDomain&&!agent.desiredDomain&&!agent.desiredMode)agent.domain=agent.reportedDomain;
+        const from=requestIp(req);if(!isPrivateIP(from))agent.publicIp=from;
+        if(parsed.sharedStatus&&typeof parsed.sharedStatus==='object'){const s=parsed.sharedStatus;agent.sharedStatus={hash:String(s.hash||'').slice(0,80),state:['pending','applying','active','removed','failed'].includes(s.state)?s.state:'failed',message:String(s.message||'').slice(0,300),updatedAt:String(s.updatedAt||'').slice(0,40)};}else delete agent.sharedStatus;
         // Panel-requested update: the agent relays the host unit's progress. Once the host has finished
         // (or failed) the request the panel stops offering it; a request nobody picks up expires.
         if(parsed.updateStatus&&typeof parsed.updateStatus==='object'){const u=parsed.updateStatus;agent.updateStatus={requestId:String(u.requestId||'').slice(0,80),state:['pending','applying','active','failed'].includes(u.state)?u.state:'failed',message:String(u.message||'').slice(0,500),updatedAt:String(u.updatedAt||'').slice(0,40)};}
@@ -239,7 +242,7 @@ export class AgentApi {
         // While a machine is moving bytes, ask it back every 2s so the dashboard's live rate trails
         // the real one by seconds, not by a 10-15s heartbeat. Idle machines stay on the slow beat.
         const streaming=t=>Number(t?.active)>0||Number(t?.perf?.currentMbps)>0;
-        return this.send(res,200,{protocolVersion:AGENT_PROTOCOL_VERSION,serverTime:nowSeconds(),desiredRevision:snapshot.revision,heartbeatSeconds:pendingConfig?2:streaming(agent.telemetry)?(liveFresh(agent)?5:2):10,liveSeconds:1,agentVersion:this.version,desiredDomain:agent.desiredDomain||'',desiredMode:agent.desiredMode||'',certificateEmail:this.store.data.settings?.certificateEmail||'',updateRequestId:agent.updateRequest?.id||''},requestNonce);
+        return this.send(res,200,{protocolVersion:AGENT_PROTOCOL_VERSION,serverTime:nowSeconds(),desiredRevision:snapshot.revision,heartbeatSeconds:pendingConfig?2:streaming(agent.telemetry)?(liveFresh(agent)?5:2):10,liveSeconds:1,agentVersion:this.version,desiredDomain:agent.desiredDomain||'',desiredMode:agent.desiredMode||'',certificateEmail:this.store.data.settings?.certificateEmail||'',updateRequestId:agent.updateRequest?.id||'',...(this.sharedDomain?{sharedDomainHash:this.sharedDomain.bundleFor(agent)?.hash||''}:{})},requestNonce);
       }
       // Probe-style live rate: a few numbers, sent each second while the machine moves bytes, so the
       // dashboard trails the real rate by about a second instead of by a heartbeat plus a coalesce.
@@ -269,6 +272,12 @@ export class AgentApi {
           if(after>=snapshot.revision)return this.send(res,204,null,requestNonce);
         }
         return this.send(res,200,sealAgentSnapshot({agent:verified.agent,snapshot,panelIdentity:this.panelIdentity}),requestNonce);
+      }
+      // The shared domain's certificate and key, sealed for this one machine like its configuration.
+      if(req.method==='GET'&&url.pathname==='/api/agent/v1/shared-domain'){
+        const {raw}=await readBody(req),verified=this.verify(req,url,raw);requestNonce=verified.nonce;
+        const bundle=this.sharedDomain?.bundleFor(verified.agent);if(!bundle)throw Object.assign(new Error('not a shared domain member'),{status:404,nonce:requestNonce});
+        return this.send(res,200,sealAgentSnapshot({agent:verified.agent,snapshot:bundle,panelIdentity:this.panelIdentity}),requestNonce);
       }
       if(req.method==='POST'&&url.pathname==='/api/agent/v1/ack'){
         const {raw,parsed}=await readBody(req),verified=this.verify(req,url,raw);requestNonce=verified.nonce;const agent=verified.agent,revision=Number(parsed.revision),status=parsed.status;

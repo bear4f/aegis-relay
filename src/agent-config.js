@@ -51,3 +51,14 @@ export function openAgentSnapshot({envelope,identity}) {
   if(snapshot.revision!==revision||!timingEqual(snapshot.hash||'',payload.configId||''))throw new Error('config snapshot metadata mismatch');
   return snapshot;
 }
+
+// Whether the host still has to act on the shared-domain bundle the panel names; failures and stuck
+// requests are retried after ten minutes.
+export function sharedActionNeeded(wanted,status,now=Date.now()){
+  if(!wanted&&(!status||status.state==='removed'))return false;
+  if(status&&status.hash===wanted){
+    if(status.state==='active')return false;
+    const age=now-Date.parse(status.updatedAt);if(age<10*60_000)return false;
+  }
+  return true;
+}
