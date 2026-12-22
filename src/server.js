@@ -25,6 +25,7 @@ import { activeLocalDomain, baseHostname, domainRequestRole, readDomainStatus, r
 import { qrRows } from './qr.js';
 import { fetchPanelIcon, MAX_ICON_BYTES, normalizePanelIcon } from './panel-icon.js';
 import { SharedDomains } from './shared-domain.js';
+import { ProbeTraffic } from './probe-traffic.js';
 import { NodeIcons, iconType, isIconName, normalizeLibraryUrl, MAX_CUSTOM_LIBRARIES, MAX_NODE_ICON_BYTES, fetchBounded } from './node-icons.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -67,7 +68,9 @@ const localAgent = new LocalAgent({store}); localAgent.start();
 // as local traffic) keeps open dashboards current instead of waiting for the 15s fallback tick.
 const telemetryListeners=new Set();
 const rateListeners=new Set();
-const sharedDomains = new SharedDomains({store,panelHost:()=>baseHostname(cfg.publicBaseUrl),directory:process.env.ACME_DIRECTORY||undefined,load:agent=>{const v=newerLive(agent)?.totalMbps??agent.telemetry?.perf?.currentMbps;return Number.isFinite(Number(v))?Number(v):null}});
+const probeTraffic = new ProbeTraffic({store});
+// The network card also carries whatever else runs on the machine, so the larger figure decides when it is full.
+const sharedDomains = new SharedDomains({store,over:id=>probeTraffic.over(id),panelHost:()=>baseHostname(cfg.publicBaseUrl),directory:process.env.ACME_DIRECTORY||undefined,load:agent=>{const v=newerLive(agent)?.totalMbps??agent.telemetry?.perf?.currentMbps;const own=Number.isFinite(Number(v))?Number(v):null,card=probeTraffic.mbps(agent.id);return card===null?own:Math.max(own??0,card)}});
 const agentApi = new AgentApi({store,version:APP_VERSION,sharedDomain:sharedDomains,onTelemetry:()=>{for(const fn of telemetryListeners)fn()},onLive:()=>{for(const fn of rateListeners)fn()}});
 const metrics = new Metrics(store);
 metrics.onTick(()=>{for(const fn of rateListeners)fn()});
@@ -352,7 +355,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   if (req.method === 'POST' && rel === '/node-icons') {const b=await body(req,Math.ceil(MAX_NODE_ICON_BYTES*1.4)+1024);let icon;if(typeof b.data==='string'&&b.data){const m=b.data.match(/^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/);if(!m)return json(res,400,{error:'仅支持 PNG、JPG、GIF 或 WebP 图片'});icon=nodeIcons.store(Buffer.from(m[1],'base64'));}else if(typeof b.url==='string'&&b.url.trim())icon=await nodeIcons.saveUrl(b.url.trim());else{const lib=iconLibraries().find(l=>l.id===String(b.library||''));if(!lib)return json(res,404,{error:'图标库不存在'});icon=await nodeIcons.save(lib,Number(b.index));}return json(res,201,{icon});}
   if (req.method === 'GET' && rel === '/routes') return json(res,200,{routes:store.data.routes.map(publicRoute).sort((a,b)=>a.sortOrder-b.sortOrder||Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name))});
   // Sort is stable, so machines that never got an explicit order keep their registration order.
-  if (req.method === 'GET' && rel === '/agents') return json(res,200,{panelVersion:APP_VERSION,panelBuild:buildId(),agents:store.data.agents.map(a=>{const v=agentView(a);return{...v,telemetry:slimTelemetry(v.telemetry)}}).sort((a,b)=>a.sortOrder-b.sortOrder)});
+  if (req.method === 'GET' && rel === '/agents') return json(res,200,{panelVersion:APP_VERSION,panelBuild:buildId(),agents:store.data.agents.map(a=>{const v=agentView(a);return{...v,traffic:probeTraffic.reading(a.id),telemetry:slimTelemetry(v.telemetry)}}).sort((a,b)=>a.sortOrder-b.sortOrder)});
   if (req.method === 'POST' && rel === '/agents/enrollment') {const b=await body(req);if(b.domain&&sharedDomains.uses(normalizeAgentDomain(b.domain)))return json(res,409,{error:'这个域名正作为共用域名使用'});const issued=issueEnrollment(store.data,{name:b.name,domain:b.domain,routeIds:b.routeIds});let command;try{command=enrollmentInstallCommand({publicBaseUrl:cfg.publicBaseUrl,token:issued.token,name:issued.record.name,domain:issued.record.domain,email:store.data.settings.certificateEmail});}catch(error){store.data.enrollmentTokens=store.data.enrollmentTokens.filter(item=>item!==issued.record);throw error;}store.audit('agent.enrollment_created',ip(req),issued.record.id);return json(res,201,{expiresAt:issued.record.expiresAt,command,uninstallCommand:'sudo aegis-relay-agent uninstall'});}
   if (req.method === 'GET' && rel === '/dashboard') return json(res,200,dashboardSnapshot());
   if (req.method === 'GET' && rel === '/access') return json(res,200,{nodes:accessSnapshot()});
@@ -392,6 +395,13 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
     if(req.method==='GET')return json(res,200,{domains:sharedDomains.view()});
     if(req.method==='POST'){const view=await sharedDomains.create(await body(req));store.audit('shared_domain.created',ip(req),view.domain);return json(res,201,view);}
   }
+  // The admin's own status page, read for each machine's monthly usage.
+  if(rel==='/probe'){
+    if(req.method==='GET')return json(res,200,probeTraffic.view());
+    if(req.method==='PUT'){const view=await probeTraffic.configure(await body(req));store.audit('probe.updated',ip(req),view.url);return json(res,200,view);}
+    if(req.method==='DELETE'){probeTraffic.remove();store.audit('probe.removed',ip(req));return json(res,200,{ok:true});}
+  }
+  if(rel==='/probe/read'&&req.method==='POST')return json(res,200,await probeTraffic.preview(await body(req)));
   const sharedMatch=rel.match(/^\/shared-domains\/([A-Za-z0-9_-]{1,40})(\/retry|\/primary)?$/);
   if(sharedMatch){
     const item=sharedDomains.get(sharedMatch[1]);if(!item)return json(res,404,{error:'这个共用域名不存在'});
@@ -462,6 +472,6 @@ process.on('unhandledRejection',err=>console.error('[aegis] unhandled rejection'
 const flushTimer=setInterval(()=>store.save(),60_000);flushTimer.unref();
 // Keep the rate trace filling while nobody has the dashboard open; an open dashboard already samples it.
 const rateTimer=setInterval(()=>{if(Date.now()-rateHistory.lastAt()<4500)return;try{const {machines}=machineTelemetryList();rateHistory.record(liveRate(machines))}catch{}},5000);rateTimer.unref();
-sharedDomains.start();
+probeTraffic.start();sharedDomains.start();
 const reminderTimer=setInterval(()=>notifier.tick(store.data.routes),60*60_000);reminderTimer.unref();
 for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>{clearInterval(flushTimer);clearInterval(reminderTimer);store.save();admin.close();proxy.close(()=>process.exit(0));setTimeout(()=>process.exit(1),10_000).unref();});
