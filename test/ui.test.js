@@ -213,7 +213,7 @@ test('console polish: keyboard closes layers, units stay consistent, secondary p
   assert.equal((css.match(/^\.topbar\{/gm)||[]).length,1,'one .topbar rule');assert.equal((css.match(/@media\(max-width:760px\)\{\n/g)||[]).length,1,'one multi-rule 760px block');
   assert.match(css,/\.nav-toggle\{display:none!important/);assert.doesNotMatch(js,/\$\('#nav-toggle'\)\.click\(\)/);
   assert.match(html,/class="dash-pair"/);assert.match(html,/class="account-grid"/);
-  assert.match(html,/data-sort="month"/);assert.match(js,/progress\.hidden=!quota/);assert.match(js,/cells\[7\]\.classList\.toggle\('bad'/);
+  assert.match(html,/data-sort="month"/);assert.match(js,/progress\.hidden=!quota/);assert.match(js,/cells\[9\]\.classList\.toggle\('bad'/);
   assert.match(html,/id="access-suspicious"/);assert.match(html,/id="access-search"/);assert.doesNotMatch(js,/⚠ 疑似|✓ 安全/);
   assert.match(js,/const DIAG_CONCURRENCY=2/);assert.match(html,/id="copy-diagnostic"/);
   assert.match(js,/'login\.failed':'登录失败'/);assert.match(html,/id="audit-search"/)});
@@ -227,7 +227,7 @@ test('dashboard opens with a full rate trace, 24-hour times, untangled topology 
   assert.match(js,/sort\(\(a,b\)=>Number\(!!b\.suspicious\)-Number\(!!a\.suspicious\)\)/,'suspicious access nodes first');
   assert.match(js,/class="runtime-summary/);
   assert.match(html,/id="rate-y"/);assert.equal((html.match(/class="kpi"/g)||[]).length,4);
-  assert.match(css,/\.sidebar\{[^}]*background:var\(--rail\)/);assert.match(css,/--rail:#14171d/);
+  assert.match(css,/\.sidebar\{[^}]*background:var\(--rail\)/);assert.match(css,/--rail:#1b2676/);
   assert.match(css,/\.line-badge\{[^}]*var\(--lc/);
   assert.doesNotMatch(css,/color:var\(--text-2\)!important;font:11px var\(--mono\)/,'line badges are no longer forced grey');
   assert.doesNotMatch(css,/gradient\(/)});
@@ -248,3 +248,7 @@ test('the panel can check GitHub for a newer commit and update itself through a 
   assert.match(host,/rm -f "\$REQUEST"\nprintf/);assert.match(host,/\/usr\/local\/bin\/aegis-relay update/)});
 test('outdated machines can all be updated from one button that reuses the per-machine update endpoint',()=>{const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
   assert.match(html,/id="update-all-agents"[^>]*hidden/);assert.match(js,/function updatableAgents/);assert.match(js,/a\.canRemoteUpdate&&a\.status!=='offline'/);assert.match(js,/for\(const a of list\)\{try\{await call\(`\/agents\/\$\{a\.id\}\/update`/)});
+test('the live rate is split by machine and every machine card draws its own trace from real samples',()=>{const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8'),css=fs.readFileSync(new URL('../web/style.css',import.meta.url),'utf8');
+  assert.match(html,/id="flow"/);assert.match(js,/function renderFlow\(/);assert.match(js,/function trackMachines\(/);assert.match(js,/function paintAgentLive\(/);
+  for(let i=1;i<=6;i++)assert.equal((css.match(new RegExp(`--m${i}:#`,'g'))||[]).length,3,'machine colour in light, dark and on the frame');
+  const nav=html.match(/<nav>[\s\S]*?<\/nav>/)[0];assert.equal((nav.match(/data-page=/g)||[]).length,(nav.match(/<svg/g)||[]).length,'every nav item has its icon')});

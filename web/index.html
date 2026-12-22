@@ -25,17 +25,17 @@
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M1 35 16 5h9L10 35zM13 35l9-18 4.5 9-4.4 9z"/><path class="mark-bar" d="M22 17l4.6-9.2L40 35H30.8z"/></svg></span><div><strong>AegisRelay</strong></div></div>
       <nav>
-        <button data-page="dashboard" class="active">运行概览</button>
-        <button data-page="nodes">节点管理</button>
-        <button data-page="agents">代理机器</button>
-        <button data-page="traffic">流量统计</button>
-        <button data-page="access">访问监控</button>
-        <button data-page="diagnostics">故障诊断</button>
+        <button data-page="dashboard" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h4l3-8 4 14 3-6h4"/></svg>运行概览</button>
+        <button data-page="nodes"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M10 9l5 3-5 3z"/></svg>节点管理</button>
+        <button data-page="agents"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M12 7.5h5M12 16.5h5"/></svg>代理机器</button>
+        <button data-page="traffic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>流量统计</button>
+        <button data-page="access"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-4 3-6 6.500-6s5.900 2 6.500 6M16 5a3.500 3.500 0 010 6.500M18 14.500c2 .8 3.200 2.700 3.500 5.500"/></svg>访问监控</button>
+        <button data-page="diagnostics"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v6a5 5 0 0010 0V3M11 14v2.500a4.500 4.500 0 009 0V14"/><circle cx="20" cy="12" r="2"/></svg>故障诊断</button>
         <span class="nav-sep" aria-hidden="true"></span>
-        <button data-page="audit">安全审计</button>
-        <button data-page="notifications">通知提醒</button>
-        <button data-page="account">个人设置</button>
-        <button data-page="deployment">部署向导</button>
+        <button data-page="audit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v5.500c0 4.800-3.200 8-8 9.500-4.800-1.500-8-4.700-8-9.500V6z"/><path d="M8.500 12l2.500 2.500 4.500-5"/></svg>安全审计</button>
+        <button data-page="notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10a6 6 0 0112 0c0 5 2 6.500 2 6.500H4S6 15 6 10zM10 20h4"/></svg>通知提醒</button>
+        <button data-page="account"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4.500 3.600-7 8-7s7.200 2.500 8 7"/></svg>个人设置</button>
+        <button data-page="deployment"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg>部署向导</button>
       </nav>
       <div class="sidebar-foot"><span class="security-state">vAPP_VERSION<button id="update-dot" class="update-dot" type="button" hidden title="有新版本，点击前往更新">新版本</button></span><button id="logout" class="text-btn">退出</button></div>
     </aside>
@@ -46,8 +46,18 @@
       <section id="dashboard-page" class="page active-page">
         <article class="panel summary">
           <div class="hero">
-            <div class="hero-head"><h3>实时转发速率</h3><small>最近 5 分钟</small><button id="rate-smooth" class="seg-toggle" type="button" aria-pressed="false" title="按 5 秒平均显示，峰值不变">平滑</button></div>
-            <div class="reading"><strong id="current-rate">—</strong><small id="rate-peak"></small></div>
+            <div class="hero-top">
+              <div class="hero-now">
+                <div class="hero-head"><h3>实时转发速率</h3><small>最近 5 分钟</small><button id="rate-smooth" class="seg-toggle" type="button" aria-pressed="false" title="按 5 秒平均显示，峰值不变">平滑</button></div>
+                <div class="reading"><strong id="current-rate">—</strong><small id="rate-peak"></small></div>
+              </div>
+              <div class="stats">
+            <div class="kpi"><small class="tip" tabindex="0">活动连接<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-running"></span></small><strong id="m-active"></strong></div>
+            <div class="kpi"><small class="tip" tabindex="0">今日流量<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-month-traffic"></span></small><strong id="m-today"></strong></div>
+            <div class="kpi"><small class="tip" tabindex="0">健康机器<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-agent-state"></span></small><strong id="m-agents"></strong></div>
+            <div class="kpi"><small class="tip" tabindex="0">起播耗时<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-p90"></span></small><strong id="m-ttfb"></strong></div>
+          </div>
+            </div>
             <div class="chart-frame">
               <div class="chart-y" id="rate-y" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
               <div class="chart-box" id="rate-chart" tabindex="0" role="slider" aria-label="转发速率，方向键查看采样" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
@@ -60,13 +70,9 @@
               </div>
             </div>
             <div class="axis" id="rate-axis"></div>
+            <div class="flow" id="flow" aria-label="各机器正在转发的速率"></div>
           </div>
-          <div class="stats">
-            <div class="kpi"><small class="tip" tabindex="0">活动连接<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-running"></span></small><strong id="m-active"></strong></div>
-            <div class="kpi"><small class="tip" tabindex="0">今日流量<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-month-traffic"></span></small><strong id="m-today"></strong></div>
-            <div class="kpi"><small class="tip" tabindex="0">健康机器<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-agent-state"></span></small><strong id="m-agents"></strong></div>
-            <div class="kpi"><small class="tip" tabindex="0">起播耗时<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8v-.1"/></svg><span class="tip-text" id="m-p90"></span></small><strong id="m-ttfb"></strong></div>
-          </div>
+          
         </article>
         <div class="dash-pair">
           <article class="panel dashboard-node-panel">
@@ -109,7 +115,7 @@
 
       <section id="agents-page" class="page hidden"><div class="section-intro"><div class="agent-notice" title="控制面不经过播放流量；离线不影响最后一次有效代理配置，卸载后由你手动删除记录。">失联机器会保留，卸载后在机器设置里删除</div><div class="agent-intro-actions"><button id="update-all-agents" class="btn" type="button" hidden>全部更新</button><button id="add-agent" class="btn primary">添加机器</button></div></div><div id="agent-grid" class="node-grid agent-grid"></div></section>
 
-      <section id="traffic-page" class="page hidden"><article class="panel table-panel"><div class="table-wrap"><table class="traffic-sheet"><thead><tr><th>节点</th><th><button class="sort" data-sort="requests">请求</button></th><th><button class="sort" data-sort="playback">播放请求</button></th><th><button class="sort" data-sort="total">总流量</button></th><th><button class="sort" data-sort="month">本月 / 配额</button></th><th>限速</th><th><button class="sort" data-sort="ttfb">起播 / 峰值 / 均速</button></th><th><button class="sort" data-sort="errors">错误</button></th></tr></thead><tbody id="traffic-table"></tbody></table></div></article></section>
+      <section id="traffic-page" class="page hidden"><article class="panel table-panel"><div class="table-wrap"><table class="traffic-sheet"><thead><tr><th>节点</th><th><button class="sort" data-sort="requests">请求</button></th><th><button class="sort" data-sort="playback">播放请求</button></th><th><button class="sort" data-sort="total">总流量</button></th><th><button class="sort" data-sort="month">本月 / 配额</button></th><th>限速</th><th><button class="sort" data-sort="ttfb">起播</button></th><th>峰值</th><th>均速</th><th><button class="sort" data-sort="errors">错误</button></th></tr></thead><tbody id="traffic-table"></tbody></table></div></article></section>
 
       <section id="access-page" class="page hidden"><div class="access-tools"><label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="access-search" type="search" placeholder="搜索 IP、设备、客户端或通道" aria-label="搜索访问记录"></label><label class="switch-inline" title="30 天内不同设备数超过节点阈值的通道；动态 IP 不计入"><input id="access-suspicious" type="checkbox">仅看疑似共享</label><span id="access-count" class="muted"></span><button id="refresh-access" class="btn ghost">刷新</button></div><div id="access-list" class="access-grid"></div></section>
 
@@ -159,16 +165,16 @@
     <div id="row-pop" role="menu" aria-label="操作" hidden></div>
 
     <div id="mobile-menu" class="mobile-menu hidden"><nav class="mobile-menu-panel">
-      <button data-page="dashboard" class="active">运行概览</button>
-      <button data-page="nodes">节点管理</button>
-      <button data-page="agents">代理机器</button>
-      <button data-page="traffic">流量统计</button>
-      <button data-page="access">访问监控</button>
-      <button data-page="diagnostics">故障诊断</button>
-      <button data-page="audit">安全审计</button>
-      <button data-page="notifications">通知提醒</button>
-      <button data-page="account">个人设置</button>
-      <button data-page="deployment">部署向导</button>
+      <button data-page="dashboard" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h4l3-8 4 14 3-6h4"/></svg>运行概览</button>
+      <button data-page="nodes"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M10 9l5 3-5 3z"/></svg>节点管理</button>
+      <button data-page="agents"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M12 7.5h5M12 16.5h5"/></svg>代理机器</button>
+      <button data-page="traffic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>流量统计</button>
+      <button data-page="access"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-4 3-6 6.500-6s5.900 2 6.500 6M16 5a3.500 3.500 0 010 6.500M18 14.500c2 .8 3.200 2.700 3.500 5.500"/></svg>访问监控</button>
+      <button data-page="diagnostics"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v6a5 5 0 0010 0V3M11 14v2.500a4.500 4.500 0 009 0V14"/><circle cx="20" cy="12" r="2"/></svg>故障诊断</button>
+      <button data-page="audit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v5.500c0 4.800-3.200 8-8 9.500-4.800-1.500-8-4.700-8-9.500V6z"/><path d="M8.500 12l2.500 2.500 4.500-5"/></svg>安全审计</button>
+      <button data-page="notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10a6 6 0 0112 0c0 5 2 6.500 2 6.500H4S6 15 6 10zM10 20h4"/></svg>通知提醒</button>
+      <button data-page="account"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4.500 3.600-7 8-7s7.200 2.500 8 7"/></svg>个人设置</button>
+      <button data-page="deployment"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg>部署向导</button>
       <button id="nav-logout" class="menu-logout">退出登录</button>
     </nav></div>
   </div>
