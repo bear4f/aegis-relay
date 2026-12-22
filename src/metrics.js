@@ -49,7 +49,7 @@ function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], firs
 // later bytes count as written. The stock is credited if the response completes and dropped if it is
 // abandoned. Measured stocks teach the machine's pipe size, used for responses not yet measured.
 // Traffic totals always count every byte.
-const CURRENT_WINDOW = 1, PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024;
+const CURRENT_WINDOW = 1, PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024, MAX_PIPE_BYTES = 16 * 1024 * 1024, RESUME_WINDOW_MS = 15_000, REVIVE_TICKS = 5;
 // Book `bytes` (negative takes back) over the last `seconds` of a perf. A response's provisional
 // credit lands in the seconds it was running, so its true-up re-levels those seconds: their total
 // plus the correction is shared evenly between them and the second now accumulating. That keeps a
@@ -86,7 +86,7 @@ export class Metrics {
   constructor(store,{clock=()=>performance.now()}={}) {
     this.clock=clock;
     this.store=store; this.active=new Map(); this.listeners=new Set(); this.tickListeners=new Set(); this.currentDay='';
-    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.inflight=new Set(); this.streams=new Map(); this.streamTotal=0; this.closedAt=new Map(); this.lastClose=0; this.stopTimer=null; this.tickNo=0;
+    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.inflight=new Set(); this.streams=new Map(); this.streamTotal=0; this.abandoned=[]; this.closedAt=new Map(); this.lastClose=0; this.stopTimer=null; this.tickNo=0;
     store.data.metrics ||= { startedAt:new Date().toISOString(), routes:{}, daily:{} };
     this.refreshDay();
   }
@@ -146,7 +146,7 @@ export class Metrics {
       const age=t-st.born;
       if(age>=DECIDE_MS&&st.mark){
         const pace=(st.written-st.mark.bytes)/Math.max(1,t-st.mark.at),stock=Math.min(st.written,Math.max(0,st.written-pace*age));
-        this.pipeBytes=this.pipeBytes===undefined?stock:this.pipeBytes*0.8+stock*0.2;st.stock=stock;st.decided=true;st.settle(st.written-stock,age/1000);this.holding.delete(st);
+        {const learned=Math.min(stock,MAX_PIPE_BYTES);this.pipeBytes=this.pipeBytes===undefined?learned:this.pipeBytes*0.8+learned*0.2;}st.stock=stock;st.decided=true;st.settle(st.written-stock,age/1000);this.holding.delete(st);
       }else{
         if(age>=MARK_AFTER_MS)st.mark={at:t,bytes:st.written};
         // Until measured, assume one learned pipe-full is stock and credit the rest as it arrives.
@@ -155,7 +155,14 @@ export class Metrics {
     }
     // A request is idle once a whole IDLE_MS passes without a byte: a paused or stopped player that
     // still holds its socket open, as opposed to one that is actually streaming.
-    for(const st of this.inflight)if(st.written!==st.seen){st.seen=st.written;st.last=now;}
+    for(const st of this.inflight){
+      const grew=st.written-st.seen;if(grew){st.seen=st.written;st.last=now;}
+      // A stream retired by a stop report that keeps pulling, tick after tick and past anything the
+      // buffers could still be soaking up, is being watched (another player behind the same address,
+      // or a player that reports a stop on seek): count it again.
+      if(st.stopped){st.pulls=grew>=65536?(st.pulls||0)+1:0;
+        if(st.pulls>=REVIVE_TICKS&&st.written-st.stoppedAt>=Math.max(DEFAULT_PIPE_BYTES,pipe)){st.stopped=false;this.count(st);}}
+    }
     this.tickNo=(this.tickNo||0)+1;
     const tick=perf=>{
       const busy=perf.pending>0;perf.samples.push(mbps(perf.pending,elapsedMs));perf.pending=0;
@@ -179,7 +186,7 @@ export class Metrics {
     // Live-rate listeners hear every tick, including the last one that drops the rate to zero.
     for(const fn of this.tickListeners){try{fn()}catch{}}
   }
-  begin(route,{playback=false,bytesIn=0,viewer=null}={}) {
+  begin(route,{playback=false,bytesIn=0,viewer=null,resource='',offset=0}={}) {
     const s=this.route(route), id=route.id||route.alias; s.requests++; if(playback)s.playbackRequests++; s.bytesIn+=Number(bytesIn)||0; s.lastRequest=new Date().toISOString(); this.active.set(id,(this.active.get(id)||0)+1);
     let started=0,streamBytes=0;
     const perf=this.perfFor(id),total=this.totalPerf;
@@ -188,16 +195,16 @@ export class Metrics {
     const st={born:this.clock(),written:0,credited:0,mark:null,stock:0,decided:false,closed:false,
       // Move this response's credited total to `target`, taking bytes back if it was over-credited.
       settle:(target,seconds=1)=>{const delta=target-st.credited;st.credited=target;if(delta)for(const p of [perf,total])spread(p,delta,seconds);}};
-    st.node=route.alias||id;st.routeId=id;st.playback=playback;st.counted=playback;st.device=viewer?.device||'';st.ip=viewer?.ip||'';st.bornAt=Date.now();st.last=st.bornAt;st.seen=0;
-    this.holding.add(st);this.inflight.add(st);
-    if(playback){this.streams.set(id,(this.streams.get(id)||0)+1);this.streamTotal++;clearTimeout(this.stopTimer);}
-    if(playback){started=performance.now();this.ensureSampler();}
+    st.node=route.alias||id;st.routeId=id;st.playback=playback;st.device=viewer?.device||'';st.ip=viewer?.ip||'';st.bornAt=Date.now();st.last=st.bornAt;st.seen=0;
+    st.key=resource?`${id} ${st.device||st.ip} ${resource}`:'';st.offset=Number(offset)||0;st.counted=false;
+    this.holding.add(st);this.inflight.add(st);started=performance.now();
+    if(playback){this.count(st);this.ensureSampler();if(st.key)this.continued(st);}
     // This callback runs once per network chunk on unlimited media streams. Keep it to plain
     // additions: Date construction, sorting and timer checks here noticeably reduce peak relay
     // throughput. refreshDay() is driven by begin()/snapshot(), so the dashboard still rolls the
     // UTC day while a long stream remains open without putting clock work in the hot loop.
     const addBytes=bytes=>{const amount=Math.max(0,Number(bytes)||0);if(!amount)return;s.bytesOut+=amount;s.monthBytes+=amount;streamBytes+=amount;this.store.data.metrics.daily[this.currentDay]+=amount;
-      st.written+=amount;if(st.decided&&!st.stopped){st.credited+=amount;perf.pending+=amount;total.pending+=amount;}};
+      st.written+=amount;if(st.decided){st.credited+=amount;if(!st.stopped){perf.pending+=amount;total.pending+=amount;}}};
     let done=false,headersAt=0;
     const finish=(status=500,bytesOut=0,error=false)=>{
       if(done)return;done=true;addBytes(bytesOut);this.inflight.delete(st);
@@ -215,7 +222,11 @@ export class Metrics {
     // The viewer left before the response finished: the stock never reached it. If the close already
     // ran finish() (stream teardown can report first), take back what that credited.
     finish.clientAborted=()=>{if(st.aborted)return;st.aborted=true;this.holding.delete(st);
-      st.settle(Math.max(0,st.written-(st.decided?st.stock:(this.pipeBytes??DEFAULT_PIPE_BYTES))));};
+      st.settle(Math.max(0,st.written-(st.decided?st.stock:(this.pipeBytes??DEFAULT_PIPE_BYTES))));
+      if(playback&&st.key&&!st.stopped&&st.written>st.credited){this.abandoned.push(st);if(this.abandoned.length>64)this.abandoned.shift();}};
+    // The response turned out to be media although its path did not say so (a front end with its own
+    // URLs): count it like any other playback stream, or its bytes would never reach the live rate.
+    finish.media=()=>{if(playback||done)return;playback=st.playback=true;s.playbackRequests++;this.count(st);this.ensureSampler();};
     // Called by the proxy when a successful playback response's headers go out to the player.
     finish.firstByte=()=>{if(!playback||headersAt)return;this.pulse();headersAt=performance.now();const ms=headersAt-started;pushRing(this.perfFor(id).ttfb,ms,TTFB_SAMPLES);pushRing(this.totalPerf.ttfb,ms,TTFB_SAMPLES);};
     // Called once per successful playback start with its three phases (ms) and whether the origin
@@ -249,6 +260,15 @@ export class Metrics {
     for(const [id,perf] of this.perf)if(!this.streams.get(id)&&this.closedAt.has(id)&&t-this.closedAt.get(id)>=STOP_GRACE_MS-50&&perf.currentMbps){perf.currentMbps=0;changed=true;}
     if(!this.streamTotal&&this.lastClose&&t-this.lastClose>=STOP_GRACE_MS-50&&this.totalPerf.currentMbps){this.totalPerf.currentMbps=0;changed=true;}
     return changed;}
+  count(st){st.counted=true;this.streams.set(st.routeId,(this.streams.get(st.routeId)||0)+1);this.streamTotal++;clearTimeout(this.stopTimer);}
+  // Many players read a film as a run of requests, dropping each after a few megabytes and asking for
+  // the next from where they got to. Where the next one starts says exactly how much of the dropped
+  // one arrived, so whatever was held back as "still in the buffers" is credited up to that point.
+  // A jump beyond what was sent is a seek and proves nothing.
+  continued(next){const t=this.clock();this.abandoned=this.abandoned.filter(st=>t-st.born<=RESUME_WINDOW_MS*4&&next.bornAt-st.last<=RESUME_WINDOW_MS);
+    for(let i=this.abandoned.length-1;i>=0;i--){const st=this.abandoned[i],got=next.offset-st.offset;
+      if(st.key!==next.key||got<=0||got>st.written)continue;
+      this.abandoned.splice(i,1);if(got>st.credited)st.settle(got,Math.min(SAMPLES_KEEP,(t-st.born)/1000));return;}}
   // A playback stream stops counting: its socket closed, or its player reported the stop.
   uncount(st){st.counted=false;const id=st.routeId,left=Math.max(0,(this.streams.get(id)||1)-1);this.streams.set(id,left);this.streamTotal=Math.max(0,this.streamTotal-1);
     if(!left)this.closedAt.set(id,this.clock());
@@ -260,7 +280,7 @@ export class Metrics {
   playbackStopped(route,viewer){if(!viewer)return 0;const id=route.id||route.alias,born=Date.now()-2000;let n=0;
     for(const st of this.inflight){if(!st.counted||st.routeId!==id||st.bornAt>born)continue;
       const same=viewer.device&&st.device?st.device===viewer.device:(!!viewer.ip&&st.ip===viewer.ip);
-      if(!same)continue;st.stopped=true;this.uncount(st);n++;}
+      if(!same)continue;st.stopped=true;st.stoppedAt=st.written;st.pulls=0;this.uncount(st);n++;}
     if(n){this.zeroStoppedNow(id);this.pulse();}return n;}
   // After an explicit stop there is no chunk gap to wait out: zero the rates of what no longer plays.
   zeroStoppedNow(id){let changed=false;const perf=this.perf.get(id);if(perf&&!this.streams.get(id)&&perf.currentMbps){perf.currentMbps=0;perf.pending=0;changed=true;}

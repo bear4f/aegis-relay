@@ -62,3 +62,15 @@ test('the image cache sweeps expired entries without waiting for a lookup',()=>{
   t=2000;cache.pruneExpired();
   assert.equal(cache.entries.has('a'),false);assert.equal(cache.entries.has('b'),true);assert.equal(cache.bytes,10);
 });
+
+test('the live rate sees media on an unknown path, and leaves ordinary downloads-by-API alone',async()=>{
+  const upstream=http.createServer((q,s)=>{if(q.url.includes('/movie.mkv')){s.writeHead(206,{'content-type':'video/x-matroska','content-range':'bytes 0-99999999/100000000','content-length':100000000});const t=setInterval(()=>s.write(Buffer.alloc(64*1024)),20);return s.on('close',()=>clearInterval(t))}s.writeHead(200,{'content-type':'application/json'});s.write('{');});
+  const up=await listen(upstream),key=deriveKey('unknown'.padEnd(32,'x')),routes=[{id:'u',alias:'u',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${up}`],allowPrivate:true}];
+  const metrics=new Metrics({data:{},save(){}}),relay=http.createServer(makeProxyHandler({data:{routes}},key,metrics)),port=await listen(relay),open=path=>http.get({hostname:'127.0.0.1',port,path,agent:false},r=>{r.resume();r.on('error',()=>{})}).on('error',()=>{});
+  try{
+    const a=open('/u/files/movie.mkv'),b=open('/u/emby/Items');
+    assert.ok(await until(()=>metrics.liveView().active===1&&metrics.liveView().waiting===1),JSON.stringify(metrics.liveView()));
+    assert.ok(await until(()=>metrics.liveView().totalMbps>5,5000),'rate is reported');
+    a.destroy();b.destroy();assert.ok(await until(()=>metrics.liveView().active===0));
+  }finally{clearInterval(metrics.sampler);await close(relay);await close(upstream)}
+});

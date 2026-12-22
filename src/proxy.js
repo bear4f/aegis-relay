@@ -265,6 +265,19 @@ function playbackTag(req,incoming){
   const ip=String(firstForwarded(h['x-real-ip'])||firstForwarded(h['x-forwarded-for'])||req.socket?.remoteAddress||'').replace(/^::ffff:/,'').slice(0,45);
   return{device,ip};
 }
+// Which file a playback request reads and from which byte, so consecutive requests of one player can
+// be recognised as one continuous read.
+function mediaPosition(req,rest,incoming){
+  const m=/^bytes=(\d+)-/.exec(String(req.headers.range||'').trim());
+  return{resource:rest+' '+(incoming.searchParams.get('MediaSourceId')||incoming.searchParams.get('mediaSourceId')||''),offset:m?Number(m[1]):0};
+}
+// Media served from a path isPlaybackPath does not know. Used for the live rate only; how the request
+// is proxied does not change.
+function looksLikeMedia(method,status,headers){
+  if(method!=='GET'||(status!==200&&status!==206))return false;
+  const type=String(headers['content-type']||'').toLowerCase();
+  return /^(?:video|audio)\//.test(type)||(Number(headers['content-length'])>=8*1024*1024&&!type.startsWith('image/'));
+}
 function isPlaybackPath(pathname) {
   return /\/(?:emby\/)?(?:Videos|Audio|LiveTV)\//i.test(pathname) || /\/Items\/[^/]+\/Download/i.test(pathname);
 }
@@ -595,7 +608,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
     if(metrics&&!metrics.canServe(route)){res.writeHead(509,{'cache-control':'no-store','retry-after':'3600'});return res.end('monthly traffic quota exceeded');}
     // Who a playback stream belongs to, so the player's own "stopped" report can retire it at once.
     const viewerTag=metrics?playbackTag(req,incoming):null;
-    const metricDone=metrics?.begin(route,{playback,bytesIn:Number(req.headers['content-length']||0),viewer:playback?viewerTag:null});
+    const metricDone=metrics?.begin(route,{playback,bytesIn:Number(req.headers['content-length']||0),viewer:viewerTag,...(playback?mediaPosition(req,found.rest,incoming):{})});
     // Emby players report a stop through the API. That is the precise moment viewing ended, while the
     // player's media sockets may linger open for a while; the live view stops counting them now.
     if(metrics&&req.method!=='GET'&&isStopReport(req.method,found.rest))metrics.playbackStopped?.(route,viewerTag);
@@ -733,6 +746,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         if(playback)machineLimiter.setCapMbps(route.machineCapMbps||0);
         const share=playback&&status<300?machineLimiter.open({priority:route.priority===true}):null;
         if(share)res.once('close',()=>share.close());
+        if(!playback&&looksLikeMedia(req.method,status,out))metricDone?.media?.();
         const sendHeaders=()=>{ res.writeHead(status,out);res.flushHeaders?.();if(status<400)metricDone?.firstByte?.(); };
         const deliver=(...stages)=>{
           sendHeaders();
