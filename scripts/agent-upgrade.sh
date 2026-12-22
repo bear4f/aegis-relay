@@ -100,7 +100,7 @@ WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
   systemctl enable --now aegis-relay-agent-shared.path
-  printf '1\n' > "$INSTALL_DIR/data/host-shared-ready"; chmod 644 "$INSTALL_DIR/data/host-shared-ready"
+  printf '2\n' > "$INSTALL_DIR/data/host-shared-ready"; chmod 644 "$INSTALL_DIR/data/host-shared-ready"
 fi
 cd "$INSTALL_DIR"; docker build -f Dockerfile.agent -t aegis-relay-agent:local .
 compose(){ if docker compose version >/dev/null 2>&1; then docker compose -f compose.agent.yml "$@"; else docker-compose -f compose.agent.yml "$@"; fi; }

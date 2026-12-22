@@ -52,6 +52,9 @@ export function openAgentSnapshot({envelope,identity}) {
   return snapshot;
 }
 
+// Advertised by machines whose host unit can install several shared domains at once.
+export const SHARED_MULTI_CAPABILITY='shared-domain-v2';
+
 // Whether the host still has to act on the shared-domain bundle the panel names; failures and stuck
 // requests are retried after ten minutes.
 export function sharedActionNeeded(wanted,status,now=Date.now()){

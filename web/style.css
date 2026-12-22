@@ -746,6 +746,12 @@ b.lat{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;wh
 #action-dialog .inline-actions{margin-top:18px;justify-content:flex-end}
 #row-pop{position:fixed;z-index:38;width:164px;max-height:calc(100dvh - 90px);overflow:auto;display:grid;gap:1px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:5px;box-shadow:var(--shadow-pop)}
 #row-pop button{border:0;font:13.5px var(--font);color:var(--text);background:none;cursor:pointer;border-radius:5px;text-align:left;padding:9px 12px}
+#row-pop .addr-option{min-width:230px;font-weight:500;overflow-wrap:anywhere}
+#row-pop .addr-option small{display:block;margin-top:2px;font:12px var(--font);color:var(--text-3)}
+#row-pop:has(.addr-option){width:auto;max-width:calc(100vw - 16px)}
+.addr-more{width:24px;margin-left:-8px}
+.addr-more svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2}
+#channel-base{width:100%;margin:8px 0 10px}
 #row-pop button:hover{background:var(--inset)}
 #row-pop button.danger{color:var(--red);border-top:1px solid var(--line)}
 #row-pop button.danger:hover{background:var(--red-soft)}

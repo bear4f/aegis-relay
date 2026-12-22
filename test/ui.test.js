@@ -255,6 +255,6 @@ test('the live rate is split by machine and every machine card draws its own tra
 
 test('shared domain settings keep the token write-only and show who takes new viewers',()=>{
   const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
-  assert.match(html,/id="shared-token" type="password"/);assert.match(html,/id="shared-panel"[^>]*hidden/);
+  assert.match(html,/id="shared-token" type="password"/);assert.match(html,/id="shared-panels"/);assert.match(js,/function openAddressMenu/);assert.match(html,/id="channel-base"[^>]*hidden/);
   assert.match(js,/function renderShared/);assert.match(js,/setValue\('#shared-token',''\)/);assert.match(js,/新观众走这台/);
 });
