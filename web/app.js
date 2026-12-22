@@ -305,12 +305,49 @@ function renderDashboard(data){
   if(available)recordRate(rate);
   figure('#current-rate',available?rateText(shownRate(rate),true):'—');
   dailyChart(days);
+  renderFlow(machines);
   renderMachines(machines,data);
   renderRouteMap(machines);
   updateDeployment();
 }
 // Healthy and lagging machines keep a full tile; offline and revoked ones fold into one-line rows
 // below, so an unreachable box no longer leaves a card of empty space on the dashboard.
+// Each machine keeps one colour everywhere: its share of the live flow, and its own trace on its card.
+const machineTint=id=>{const list=state.dashboard?.machines||state.agents||[],i=list.findIndex(m=>m.id===id);return`--mc:var(--m${Math.max(0,i)%6+1})`};
+// Live rate per machine for the last few minutes, collected while the page is open; nothing is invented
+// for the time before it was opened.
+const machineTrace=new Map(),TRACE_MS=180000;
+function trackMachines(machines){
+  const now=Date.now();
+  for(const m of machines||[]){
+    const list=machineTrace.get(m.id)||[];machineTrace.set(m.id,list);
+    while(list.length&&list[0].at<now-TRACE_MS)list.shift();
+    if(list.length&&now-list.at(-1).at<500)list.pop();
+    list.push({at:now,value:healthy(m)?Number(m.telemetry?.perf?.currentMbps)||0:0});
+  }
+}
+// The current rate split by the machine carrying it; the segments always add up to the big number.
+function renderFlow(machines){
+  const host=$('#flow'),busy=machines.filter(m=>healthy(m)&&Number(m.telemetry?.perf?.currentMbps)>0),sig=busy.map(m=>m.id).join();
+  if(host.dataset.sig!==sig||!host.children.length){
+    host.dataset.sig=sig;
+    host.innerHTML=busy.map(m=>`<div class="flow-part" style="${machineTint(m.id)}"><i></i><span><b></b><em></em></span></div>`).join('')||'<p>现在没有播放在转发</p>';
+  }
+  busy.forEach((m,i)=>{const el=host.children[i],v=Number(m.telemetry.perf.currentMbps);el.style.flexGrow=String(Math.max(.1,v));el.title=m.name+' '+rateText(v);write(el.querySelector('b'),m.name);write(el.querySelector('em'),rateText(v))});
+}
+function paintAgentLive(){
+  const machines=new Map((state.dashboard?.machines||[]).map(m=>[m.id,m])),now=Date.now();
+  $$('#agent-grid .agent-card').forEach(card=>{
+    const m=machines.get(card.dataset.id),list=machineTrace.get(card.dataset.id)||[],live=card.querySelector('.agent-live');if(!live)return;
+    const ok=m&&healthy(m)&&m.telemetry,span=Math.max(15000,now-(list[0]?.at||now)),top=Math.max(10,...list.map(s=>s.value))*1.15;
+    figure(live.querySelector('strong'),ok?rateText(m.telemetry.perf?.currentMbps,true):'—');
+    live.classList.toggle('quiet',!ok);write(live.querySelector('small'),ok?`${Number(m.telemetry.active)||0} 条播放连接`:'没有实时数据');
+    const pts=list.map(s=>[(300*(1-(now-s.at)/span)).toFixed(1),(56-52*s.value/top).toFixed(1)]);
+    const line=ok&&pts.length>1?'M'+pts.map(p=>p.join(' ')).join('L'):'';
+    live.querySelector('.trace').setAttribute('d',line);
+    live.querySelector('.trace-fill').setAttribute('d',line?line+`V60H${pts[0][0]}Z`:'');
+  });
+}
 const machineDown=m=>!['online','stale'].includes(m.status);
 function agoText(v){const d=toDate(v);if(!d)return'';const min=Math.max(0,Math.round((Date.now()-d)/60000));return min<1?'刚刚':min<60?min+' 分钟前':min<2880?Math.round(min/60)+' 小时前':Math.round(min/1440)+' 天前'}
 // One row per machine, problems first. Healthy and lagging machines show live numbers; offline and
@@ -336,7 +373,7 @@ function renderMachines(machines,data){
   const rows=host.querySelectorAll('tbody tr'),month=machines.reduce((s,m)=>s+(m.telemetry?.monthBytes||0),0);
   ordered.forEach((m,i)=>{
     const el=rows[i],t=m.telemetry,ok=healthy(m),cells=el.cells,v=versionState(m);
-    el.dataset.status=m.status;
+    el.dataset.status=m.status;el.style.cssText=machineTint(m.id);
     if(!machineDown(m))el.dataset.tone=ok?'ok':'warn';
     write(el.querySelector('strong'),m.name);
     el.querySelector('.dot').className='dot'+(machineDown(m)?' bad':ok?'':' warn');
@@ -829,17 +866,17 @@ function renderTraffic(data){
     trafficRoutes=state.routes.slice();
     table.innerHTML=state.routes.map(r=>`<tr data-id="${escapeHtml(r.id)}">
       <td><div class="cell-name">${lineBadge(r)}<div style="min-width:0"><strong>${escapeHtml(r.name)}</strong><span class="node-path">/${escapeHtml(r.alias)}/</span></div></div></td>
-      <td></td><td></td><td></td>
+      <td></td><td></td><td><span></span><div class="node-share" style="${lineStyle(r)}"><i></i></div></td>
       <td><span></span><div class="progress"><i></i></div></td>
-      <td></td><td class="perf-cell"></td><td class="err-cell"></td></tr>`).join('');
+      <td></td><td class="perf-cell"></td><td></td><td></td><td class="err-cell"></td></tr>`).join('');
   }
-  const metrics=new Map(data.nodes.map(x=>[x.id,x])),rows=new Map([...table.rows].map(tr=>[tr.dataset.id,tr]));
+  const most=Math.max(1,...data.nodes.map(x=>x.bytesOut||0)),metrics=new Map(data.nodes.map(x=>[x.id,x])),rows=new Map([...table.rows].map(tr=>[tr.dataset.id,tr]));
   state.routes.forEach(r=>{
     const cells=rows.get(r.id).cells,m=metrics.get(r.id)||{},quota=m.quotaBytes||0;
     const ratio=quota?Math.min(100,(m.monthBytes||0)/quota*100):0;
     write(cells[1],Number(m.requests||0).toLocaleString());
     write(cells[2],Number(m.playbackRequests||0).toLocaleString());
-    write(cells[3],bytes(m.bytesOut));
+    write(cells[3].firstElementChild,bytes(m.bytesOut));cells[3].querySelector('i').style.width=100*(m.bytesOut||0)/most+'%';
     write(cells[4].firstElementChild,bytes(m.monthBytes)+' / '+(quota?bytes(quota):'不限额'));
     // An unlimited node has nothing to fill, so it shows no empty track.
     const progress=cells[4].querySelector('.progress'),meter=progress.firstElementChild;
@@ -847,12 +884,10 @@ function renderTraffic(data){
     meter.className=ratio>85?'danger':ratio>50?'warn':'';
     meter.style.width=ratio+'%';
     write(cells[5],m.speedLimitMbps?m.speedLimitMbps+' Mbps':'不限速');
-    const measured=Boolean(m.ttfbSamples||m.peakMbps);
-    cells[6].classList.toggle('muted',!measured);
-    write(cells[6],measured?`${msText(m.ttfbP50)} / ${rateText(m.peakMbps)} / ${rateText(m.avgMbps)}`:'—');
+    write(cells[6],m.ttfbSamples?msText(m.ttfbP50):'—');write(cells[7],rateText(m.peakMbps));write(cells[8],rateText(m.avgMbps));
     cells[6].title=m.phaseSamples?`起播拆分 P50：连上游 ${msText(m.connectP50)} · 等 Emby 响应 ${msText(m.waitP50)} · 首个数据块 ${msText(m.firstP50)}；预热命中 ${m.warmRate}%`:'';
-    write(cells[7],Number(m.errors||0).toLocaleString());
-    cells[7].classList.toggle('bad',(m.errors||0)>0);
+    write(cells[9],Number(m.errors||0).toLocaleString());
+    cells[9].classList.toggle('bad',(m.errors||0)>0);
   });
   const order=trafficSort.key?state.routes.slice().sort((a,b)=>{const f=trafficKeys[trafficSort.key],x=f(metrics.get(a.id)||{}),y=f(metrics.get(b.id)||{});return x===y?0:(x<y?-1:1)*-trafficSort.dir}):state.routes;
   if(order.some((r,i)=>table.rows[i].dataset.id!==r.id))for(const r of order)table.append(rows.get(r.id));
@@ -992,7 +1027,7 @@ function agentStats(a){
   const heapHigh=r&&r.heapLimitMB&&r.heapUsedMB/r.heapLimitMB>.8,loopHigh=r&&r.loopP99Ms>100,queued=r&&r.media?.queued>0;
   const detail=r?[`堆内存 ${r.heapUsedMB}/${r.heapLimitMB} MB`,`媒体连接 ${r.media?.active||0} 活动 · ${r.media?.free||0} 空闲${queued?` · ${r.media.queued} 排队`:''}`,`续传 ${r.resumeAttempts}`,`坏连接重试 ${r.staleRetries}`,`熔断 ${r.circuitOpens}`].join('；')+'（自代理进程启动以来）':'';
   const cell=(label,v,unit,warn)=>`<div${warn?' class="warn"':''}><small>${label}</small><strong>${v}${unit&&v!=='—'?`<span class="unit">${unit}</span>`:''}</strong></div>`;
-  return`<div class="agent-stats" title="${escapeHtml(detail)}">${cell('常驻内存',live?r.rssMB:'—','MB',heapHigh)}${cell('事件循环 P99',live?r.loopP99Ms:'—','ms',loopHigh)}${cell('媒体连接',live&&t?Number(t.active)||0:'—','条',queued)}${cell('带宽上限',a.bandwidthMbps||'不限',a.bandwidthMbps?'Mbps':'')}</div>`;
+  return`<div class="agent-stats" title="${escapeHtml(detail)}">${cell('常驻内存',live?r.rssMB:'—','MB',heapHigh)}${cell('事件循环 P99',live?r.loopP99Ms:'—','ms',loopHigh||queued)}${cell('带宽上限',a.bandwidthMbps||'不限',a.bandwidthMbps?'Mbps':'')}</div>`;
 }
 function agentNodes(a){
   const list=state.routes.filter(r=>a.routeIds.includes(r.id));
@@ -1015,7 +1050,7 @@ function renderAgents(){
   const drafts=new Map();
   $$('#agent-grid .agent-card').forEach(card=>{const edits=[];card.querySelectorAll('input').forEach((input,i)=>{const dirty=input.type==='checkbox'?input.checked!==input.defaultChecked:input.value!==input.defaultValue;if(dirty)edits.push([i,input.type==='checkbox'?input.checked:input.value])});if(edits.length)drafts.set(card.dataset.id,edits)});
   renderUpdateAll();
-  $('#agent-grid').innerHTML=state.agents.map(a=>{const change=a.domainChange,working=change&&['pending','applying'].includes(change.state),failed=change?.state==='failed',local=a.transport==='loopback',isIp=a.proxyMode==='ip',inputDomain=working||failed?(change.mode==='ip'?'':change.desiredDomain):(isIp?'':a.domain),targetLabel=change?(change.mode==='ip'?'IP 反代':change.desiredDomain||''):'',status=change?`<div class="node-test show"><span class="${failed?'bad':working?'warn':'good'}">●</span>&nbsp;${escapeHtml(change.message||'')}${targetLabel&&targetLabel!==a.domain?` · 目标 ${escapeHtml(targetLabel)}`:''}</div>`:'';const probeVer=local?state.panelVersion:(a.agentVersion||''),probeBuild=local?state.panelBuild:(a.agentBuild||''),probeCurrent=local||(!!state.panelVersion&&probeVer===state.panelVersion&&(!state.panelBuild||probeBuild===state.panelBuild));const sync=working?(change.mode==='ip'?'正在切换 IP 反代':'正在配置域名'):!a.inSync?'等待同步':a.applyState!=='active'?'等待配置':'';const where=isIp?('IP 反代'+(a.domain?' · '+a.domain:'')):(a.domain||'尚未设置域名');return`<article class="node-card agent-card" data-id="${escapeHtml(a.id)}" data-status="${escapeHtml(a.status)}"><div class="node-card-head"><span class="drag-handle" title="拖动调整机器顺序" draggable="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><h3><label class="agent-name-wrap" title="直接修改名称，在设置里点「保存」后生效"><input class="agent-name" value="${escapeHtml(a.name||'')}" maxlength="80" aria-label="机器名称"><svg class="edit-hint" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></label></h3><span class="agent-state${a.status==='online'&&!sync?'':' warn'}" title="${a.lastSeen?'最近回执 '+fmtDateTime(a.lastSeen):'尚未连接'}">${labels[a.status]||'失联'}${sync?' · '+sync:''}</span><span class="agent-ver${!local&&probeVer&&!probeCurrent?' up':''}" title="${probeBuild?'代码指纹 '+escapeHtml(probeBuild):'未上报代码指纹'}">${local?'面板本机':probeVer?`v${escapeHtml(probeVer)} ${probeCurrent?'最新':'可更新'}`:'版本未知'}</span></div><span class="agent-where">${escapeHtml(where)}</span>${agentStats(a)}${agentNodes(a)}${inflightList(a.telemetry?.inflight)}<details class="agent-settings"><summary>设置</summary><div class="agent-editor"><label>代理域名<div class="agent-domain-row"><input class="agent-domain" value="${escapeHtml(inputDomain||'')}" placeholder="${local?'emby.example.com':'留空＝用本机 IP 反代'}" ${working?'disabled':''}><button type="button" class="btn ghost switch-domain" ${working?'disabled':''}>切换代理域名</button></div><small>${local?'自动配置 Nginx 与证书，须与面板域名不同；只做管理可留空。':'填域名走 HTTPS，留空用本机 IP 走 HTTP。'}</small></label><label>机器总带宽 Mbps<input class="agent-bandwidth" type="number" min="0" max="100000" value="${a.bandwidthMbps||''}" placeholder="0 = 不限"><small>所有节点共用的出口上限，建议填实际带宽的九成。</small></label><details class="agent-routes"><summary>部署节点<span class="routes-count">已选 ${a.routeIds.length} / ${state.routes.length}</span></summary>${state.routes.length?`<div class="route-tools"><button type="button" class="route-bulk route-all">全选</button><button type="button" class="route-bulk route-none">全不选</button>${state.routes.length>8?'<input class="agent-route-search" placeholder="搜索节点">':''}</div>`:''}<div class="agent-route-list">${state.routes.map(r=>`<label class="${a.routeIds.includes(r.id)?'checked':''}" data-search="${escapeHtml((r.name+' '+r.alias).toLowerCase())}"><input type="checkbox" data-route-id="${r.id}" ${a.routeIds.includes(r.id)?'checked':''}><span><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/</small></span></label>`).join('')||'<small>请先创建 Emby 节点</small>'}</div></details><div class="node-actions"><button class="btn primary save-agent">保存名称、带宽与节点</button>${a.canDelete?'<button class="btn ghost danger delete-agent">从面板删除</button>':''}</div></div></details>${status||a.error?status||`<div class="node-test show"><span class="bad">●</span>&nbsp;${escapeHtml(a.error)}</div>`:''}${updateNotice(a,local,probeCurrent)}</article>`}).join('')||'<div class="empty-state"><h3>还没有代理机器</h3><p>生成一次性安装指令，机器注册后自动出现</p><button class="btn primary open-agent">添加机器</button></div>';
+  $('#agent-grid').innerHTML=state.agents.map(a=>{const change=a.domainChange,working=change&&['pending','applying'].includes(change.state),failed=change?.state==='failed',local=a.transport==='loopback',isIp=a.proxyMode==='ip',inputDomain=working||failed?(change.mode==='ip'?'':change.desiredDomain):(isIp?'':a.domain),targetLabel=change?(change.mode==='ip'?'IP 反代':change.desiredDomain||''):'',status=change?`<div class="node-test show"><span class="${failed?'bad':working?'warn':'good'}">●</span>&nbsp;${escapeHtml(change.message||'')}${targetLabel&&targetLabel!==a.domain?` · 目标 ${escapeHtml(targetLabel)}`:''}</div>`:'';const probeVer=local?state.panelVersion:(a.agentVersion||''),probeBuild=local?state.panelBuild:(a.agentBuild||''),probeCurrent=local||(!!state.panelVersion&&probeVer===state.panelVersion&&(!state.panelBuild||probeBuild===state.panelBuild));const sync=working?(change.mode==='ip'?'正在切换 IP 反代':'正在配置域名'):!a.inSync?'等待同步':a.applyState!=='active'?'等待配置':'';const where=isIp?('IP 反代'+(a.domain?' · '+a.domain:'')):(a.domain||'尚未设置域名');return`<article class="node-card agent-card" data-id="${escapeHtml(a.id)}" data-status="${escapeHtml(a.status)}"><div class="node-card-head"><span class="drag-handle" title="拖动调整机器顺序" draggable="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/></svg></span><h3><label class="agent-name-wrap" title="直接修改名称，在设置里点「保存」后生效"><input class="agent-name" value="${escapeHtml(a.name||'')}" maxlength="80" aria-label="机器名称"><svg class="edit-hint" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></label></h3><span class="agent-state${a.status==='online'&&!sync?'':' warn'}" title="${a.lastSeen?'最近回执 '+fmtDateTime(a.lastSeen):'尚未连接'}">${labels[a.status]||'失联'}${sync?' · '+sync:''}</span><span class="agent-ver${!local&&probeVer&&!probeCurrent?' up':''}" title="${probeBuild?'代码指纹 '+escapeHtml(probeBuild):'未上报代码指纹'}">${local?'面板本机':probeVer?`v${escapeHtml(probeVer)} ${probeCurrent?'最新':'可更新'}`:'版本未知'}</span></div><span class="agent-where">${escapeHtml(where)}</span><div class="agent-live" style="${machineTint(a.id)}"><div><strong>—</strong><small></small></div><svg viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true"><path class="trace-fill"/><path class="trace"/></svg></div>${agentNodes(a)}${agentStats(a)}${inflightList(a.telemetry?.inflight)}<details class="agent-settings"><summary>设置</summary><div class="agent-editor"><label>代理域名<div class="agent-domain-row"><input class="agent-domain" value="${escapeHtml(inputDomain||'')}" placeholder="${local?'emby.example.com':'留空＝用本机 IP 反代'}" ${working?'disabled':''}><button type="button" class="btn ghost switch-domain" ${working?'disabled':''}>切换代理域名</button></div><small>${local?'自动配置 Nginx 与证书，须与面板域名不同；只做管理可留空。':'填域名走 HTTPS，留空用本机 IP 走 HTTP。'}</small></label><label>机器总带宽 Mbps<input class="agent-bandwidth" type="number" min="0" max="100000" value="${a.bandwidthMbps||''}" placeholder="0 = 不限"><small>所有节点共用的出口上限，建议填实际带宽的九成。</small></label><details class="agent-routes"><summary>部署节点<span class="routes-count">已选 ${a.routeIds.length} / ${state.routes.length}</span></summary>${state.routes.length?`<div class="route-tools"><button type="button" class="route-bulk route-all">全选</button><button type="button" class="route-bulk route-none">全不选</button>${state.routes.length>8?'<input class="agent-route-search" placeholder="搜索节点">':''}</div>`:''}<div class="agent-route-list">${state.routes.map(r=>`<label class="${a.routeIds.includes(r.id)?'checked':''}" data-search="${escapeHtml((r.name+' '+r.alias).toLowerCase())}"><input type="checkbox" data-route-id="${r.id}" ${a.routeIds.includes(r.id)?'checked':''}><span><b>${escapeHtml(r.name)}</b><small>/${escapeHtml(r.alias)}/</small></span></label>`).join('')||'<small>请先创建 Emby 节点</small>'}</div></details><div class="node-actions"><button class="btn primary save-agent">保存名称、带宽与节点</button>${a.canDelete?'<button class="btn ghost danger delete-agent">从面板删除</button>':''}</div></div></details>${status||a.error?status||`<div class="node-test show"><span class="bad">●</span>&nbsp;${escapeHtml(a.error)}</div>`:''}${updateNotice(a,local,probeCurrent)}</article>`}).join('')||'<div class="empty-state"><h3>还没有代理机器</h3><p>生成一次性安装指令，机器注册后自动出现</p><button class="btn primary open-agent">添加机器</button></div>';
   $$('#agent-grid details').forEach(d=>{if(opened.has(d.closest('.agent-card')?.dataset.id+'|'+d.className))d.open=true});
   for(const [id,edits] of drafts){const card=$(`#agent-grid .agent-card[data-id="${CSS.escape(id)}"]`);if(!card)continue;const inputs=card.querySelectorAll('input');for(const [i,v] of edits){const input=inputs[i];if(!input)continue;if(input.type==='checkbox')input.checked=v;else input.value=v}}
   $('#agent-grid').querySelectorAll('.agent-card').forEach(card=>{const agent=state.agents.find(item=>item.id===card.dataset.id);const search=card.querySelector('.agent-route-search');if(search)search.oninput=()=>{const q=search.value.trim().toLowerCase();card.querySelectorAll('.agent-route-list label').forEach(l=>{l.style.display=!q||(l.dataset.search||'').includes(q)?'':'none'})};const counter=card.querySelector('.routes-count'),syncRoutes=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.closest('label').classList.toggle('checked',b.checked));if(counter)counter.textContent=`已选 ${card.querySelectorAll('[data-route-id]:checked').length} / ${state.routes.length}`};card.querySelectorAll('[data-route-id]').forEach(box=>box.addEventListener('change',syncRoutes));const allBtn=card.querySelector('.route-all'),noneBtn=card.querySelector('.route-none');if(allBtn)allBtn.onclick=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.checked=true);syncRoutes()};if(noneBtn)noneBtn.onclick=()=>{card.querySelectorAll('[data-route-id]').forEach(b=>b.checked=false);syncRoutes()};// Deploying nodes and switching the proxy domain are two unrelated operations and must stay on two
@@ -1028,6 +1063,7 @@ const switchDomain=card.querySelector('.switch-domain');if(switchDomain)switchDo
 const update=card.querySelector('.update-agent');if(update)update.onclick=async()=>{update.disabled=true;try{await call(`/agents/${agent.id}/update`,{method:'POST'});toast('已下发更新，机器会在下次心跳时开始');await loadAgents();watchAgentUpdates()}catch(e){update.disabled=false;toast(e.message,true)}};
 bindAgentDrag(card,agent);const remove=card.querySelector('.delete-agent');if(remove)remove.onclick=async()=>{if(!await confirmAction(`确认从面板删除“${agent.name}”？请先在对应机器执行卸载。`))return;try{await call(`/agents/${agent.id}`,{method:'DELETE'});toast('代理机器已从面板删除');await loadAgents()}catch(e){toast(e.message,true)}}});
   $$('.open-agent').forEach(button=>button.onclick=openAgentModal);
+  paintAgentLive();
 }
 // A node selection is pushed to a remote machine on its next heartbeat, so the card is briefly
 // 「等待同步」 after saving. Poll until the machine has actually applied it instead of leaving a
@@ -1173,7 +1209,7 @@ function renderAccess(){
     }).join('');
     if((q||onlyBad)&&!channels)return'';
     shownNodes++;
-    return `<details class="panel access-node ${n.suspicious?'suspicious':''}"${q||onlyBad||n.suspicious?' open':''}><summary class="access-node-head"><span class="access-node-name">${escapeHtml(n.name)} <small class="muted">/${escapeHtml(n.alias)}/</small></span><span class="pill ${n.suspicious?'warn':'on'}">${n.suspicious?'疑似多人共享':'正常'}</span><span class="pill off">通道 ${(n.channels||[]).length}</span><span class="pill off">设备合计 ${n.distinctDevices}</span></summary><div class="access-node-body">${channels||'<p class="muted">暂无访问记录。</p>'}</div></details>`;
+    return `<details class="panel access-node ${n.suspicious?'suspicious':''}"${q||onlyBad||n.suspicious?' open':''}><summary class="access-node-head">${lineBadge(state.routes.find(r=>r.id===n.id)||n)}<span class="access-node-name">${escapeHtml(n.name)} <small class="muted">/${escapeHtml(n.alias)}/</small></span><span class="pill ${n.suspicious?'warn':'on'}">${n.suspicious?'疑似多人共享':'正常'}</span><span class="pill off">通道 ${(n.channels||[]).length}</span><span class="pill off">设备合计 ${n.distinctDevices}</span></summary><div class="access-node-body">${channels||'<p class="muted">暂无访问记录。</p>'}</div></details>`;
   }).join('');
   const filtered=q||onlyBad;
   write($('#access-count'),filtered?`匹配 ${shownNodes} 个节点 · ${shownViewers} 台设备`:`${accessData.length} 个节点`);
@@ -1293,6 +1329,7 @@ function showDashboard(){
   if(!state.dashboard)return;
   if(state.page==='dashboard')renderDashboard(state.dashboard);
   else if(state.page==='traffic')renderTraffic(state.dashboard);
+  else if(state.page==='agents')paintAgentLive();
 }
 // The live rate arrives on its own small event about once a second (probe style); fold it into the
 // last full snapshot so every place that shows a rate reads the same, current number.
@@ -1306,16 +1343,18 @@ function mergeLive(data){
 function applyLive(live){
   state.live={...live,receivedAt:Date.now()};
   const data=state.dashboard;if(!data)return;
-  mergeLive(data);
+  mergeLive(data);trackMachines(data.machines);
   const machines=data.machines||[],available=!machines.length||machines.some(m=>healthy(m)&&m.telemetry);
   if(available)recordRate(live.total);
   if(state.page==='dashboard'){
     figure('#current-rate',available?rateText(shownRate(live.total),true):'—');
     figure('#m-active',available?(live.active||0)+' 条':'—');
     write($('#m-running'),connectionNote(live.active||0,live.idle||0,live.waiting||0));
+    renderFlow(machines);
     renderMachines(machines,data);
     renderRouteMap(machines);
   }else if(state.page==='traffic')renderTraffic(data);
+  else if(state.page==='agents')paintAgentLive();
 }
 let eventController,retryTimer;
 function setConnection(live){
@@ -1346,7 +1385,7 @@ async function streamDashboard(){
         const event=(lines.find(x=>x.startsWith('event:'))||'event: dashboard').slice(6).trim();
         setConnection(true);
         if(event==='rate'){applyLive(JSON.parse(line.slice(5)));continue}
-        state.dashboard=JSON.parse(line.slice(5));
+        state.dashboard=JSON.parse(line.slice(5));trackMachines(state.dashboard.machines);
         showDashboard();
       }
     }
