@@ -392,10 +392,11 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
     if(req.method==='GET')return json(res,200,{domains:sharedDomains.view()});
     if(req.method==='POST'){const view=await sharedDomains.create(await body(req));store.audit('shared_domain.created',ip(req),view.domain);return json(res,201,view);}
   }
-  const sharedMatch=rel.match(/^\/shared-domains\/([A-Za-z0-9_-]{1,40})(\/retry)?$/);
+  const sharedMatch=rel.match(/^\/shared-domains\/([A-Za-z0-9_-]{1,40})(\/retry|\/primary)?$/);
   if(sharedMatch){
     const item=sharedDomains.get(sharedMatch[1]);if(!item)return json(res,404,{error:'这个共用域名不存在'});
-    if(sharedMatch[2]&&req.method==='POST'){item.retry();return json(res,200,item.view());}
+    if(sharedMatch[2]==='/primary'&&req.method==='POST')return json(res,200,await item.setPrimary(String((await body(req)).member||'')));
+    if(sharedMatch[2]==='/retry'&&req.method==='POST'){item.retry();return json(res,200,item.view());}
     if(!sharedMatch[2]&&req.method==='PUT'){const view=await item.configure(await body(req));store.audit('shared_domain.updated',ip(req),view.domain);return json(res,200,view);}
     if(!sharedMatch[2]&&req.method==='DELETE'){const b=await body(req),domain=item.data?.domain||'';await sharedDomains.remove(item.id,{force:b.force===true});store.audit('shared_domain.removed',ip(req),domain);return json(res,200,{ok:true});}
   }

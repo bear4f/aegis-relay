@@ -145,3 +145,32 @@ test('the single shared domain of the first release is carried over',()=>{
   const t=many();t.data.sharedDomain={domain:'us.example.com',token:'t',members:['a','b'],threshold:90,current:'a',recordId:'r1',cert:{cert:'C',key:'K',notBefore:new Date(T0).toISOString(),notAfter:new Date(T0+1e9).toISOString()}};
   const all=t.make();assert.equal(t.data.sharedDomain,undefined);assert.equal(all.view()[0].domain,'us.example.com');assert.equal(all.view()[0].current,'a');assert.equal(all.bundleFor(t.data.agents[0]).cert,'C');assert.equal(t.make().view().length,1);
 });
+
+test('a primary that was merely slower to get its certificate takes over at once; after a real outage it must hold',async()=>{
+  const t=setup();t.down.add('203.0.113.1');await t.start();await t.run(2);assert.equal(t.target(),'203.0.113.2');
+  t.down.clear();await t.run(1);assert.equal(t.target(),'203.0.113.1','first setup does not wait');
+  t.down.add('203.0.113.1');await t.run(2);assert.equal(t.target(),'203.0.113.2');
+  t.down.clear();await t.run(2);assert.equal(t.target(),'203.0.113.2');const left=t.shared.view().returnMs;assert.ok(left>0&&left<RETURN_AFTER_MS);
+  await t.shared.setPrimary('a');assert.equal(t.target(),'203.0.113.1','the admin does not have to wait');assert.equal(t.shared.view().returnMs,null);
+});
+test('the admin can make a backup the primary, and it stays',async()=>{
+  const t=setup();await t.start();const v=await t.shared.setPrimary('b');
+  assert.equal(v.current,'b');assert.deepEqual(v.members.map(x=>x.id),['b','a']);assert.equal(t.target(),'203.0.113.2');
+  await t.run(40);assert.equal(t.target(),'203.0.113.2');
+  await assert.rejects(t.shared.setPrimary('nope'),/不在这个共用域名里/);
+  // One that cannot be reached becomes first in line but takes no viewers until it answers.
+  t.down.add('203.0.113.1');await t.run(2);await t.shared.setPrimary('a');assert.equal(t.target(),'203.0.113.2');
+  t.down.clear();await t.run(1);assert.equal(t.target(),'203.0.113.1');
+  // Reordering in the settings dialog behaves the same.
+  await t.shared.configure({domain:'us.example.com',members:['b','a']});await t.idle();await t.run(1);assert.equal(t.target(),'203.0.113.2');
+});
+
+test('the machine in use is watched closely: two quick failures switch at once, one glitch does not',async()=>{
+  const t=setup();await t.start();const probed=[],probe=t.shared.probe;t.shared.pause=async()=>{};t.shared.probe=async ip=>{probed.push(ip);return probe(ip)};
+  await t.shared.watch();assert.deepEqual(probed,['203.0.113.1'],'only the machine in use is asked');
+  let once=true;t.shared.probe=async()=>once?(once=false,'timeout'):'';await t.shared.watch();assert.equal(t.target(),'203.0.113.1');
+  probed.length=0;t.shared.probe=async ip=>{probed.push(ip);return probe(ip)};t.down.add('203.0.113.1');await t.shared.watch();
+  assert.equal(t.target(),'203.0.113.2');assert.equal(t.shared.view().reason,'down');assert.deepEqual(probed,['203.0.113.1','203.0.113.1']);
+  // With nobody left the record stays where it is.
+  t.down.add('203.0.113.2');await t.shared.watch();await t.run(2);assert.equal(t.target(),'203.0.113.2');
+});
