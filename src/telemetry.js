@@ -1,3 +1,4 @@
+import { cleanNet } from './host-net.js';
 import { roundRate } from './rate-history.js';
 const MAX_COUNTER=Number.MAX_SAFE_INTEGER;
 
@@ -61,7 +62,7 @@ function capViewers(nodes){
   for(const n of nodes)n.viewers=n.viewers.filter(v=>keep.has(v));
 }
 const POOL_KEYS=['active','free','queued'];
-const RELAY_KEYS=['loopP99Ms','loopMaxMs','rssMB','heapUsedMB','heapLimitMB','externalMB','imageCacheMB','probationHeaders','staleRetries','sameRetries','resumeAttempts','resumeExhausted','pipelineStalls','drainTimeouts','circuitOpens','runtimeKeys','warmOrigins','warmActive'];
+const RELAY_KEYS=['loopP99Ms','loopMaxMs','rssMB','heapUsedMB','heapLimitMB','externalMB','imageCacheMB','probationHeaders','staleRetries','sameRetries','resumeAttempts','lineSwitches','resumeExhausted','pipelineStalls','drainTimeouts','circuitOpens','runtimeKeys','warmOrigins','warmActive'];
 const num=value=>{const n=Number(value);return Number.isFinite(n)&&n>=0?Math.min(MAX_COUNTER,Math.round(n*10)/10):0;};
 export function sanitizeRelay(value){
   if(!value||typeof value!=='object'||Array.isArray(value))return null;
@@ -71,7 +72,7 @@ export function sanitizeRelay(value){
 }
 
 // The machine's longest-open requests: node alias, kind and timings only, never an address.
-function cleanInflight(list){return (Array.isArray(list)?list.slice(0,20):[]).filter(x=>x&&typeof x==='object').map(x=>({node:cleanText(x.node,32),kind:['stream','stopped'].includes(x.kind)?x.kind:'request',ageSec:counter(x.ageSec),idleSec:counter(x.idleSec),bytes:counter(x.bytes)}));}
+function cleanInflight(list){return (Array.isArray(list)?list.slice(0,20):[]).filter(x=>x&&typeof x==='object').map(x=>({node:cleanText(x.node,32),kind:['stream','stopped'].includes(x.kind)?x.kind:'request',ageSec:counter(x.ageSec),idleSec:counter(x.idleSec),bytes:counter(x.bytes),mbps:rate(x.mbps),limit:['up','cap','line','full'].includes(x.limit)?x.limit:''}));}
 export function sanitizeTelemetry(value) {
   if(!value||typeof value!=='object'||Array.isArray(value))return null;
   const nodes=[];
@@ -92,7 +93,7 @@ export function sanitizeTelemetry(value) {
     if(/^\d{4}-\d{2}-\d{2}$/.test(day))daily[day]=counter(bytes);
   }
   return {
-    version:1,startedAt:cleanText(value.startedAt,40)||null,reportedAt:new Date().toISOString(),nodes,daily,relay:sanitizeRelay(value.relay),inflight:cleanInflight(value.inflight),
+    version:1,startedAt:cleanText(value.startedAt,40)||null,reportedAt:new Date().toISOString(),nodes,daily,relay:sanitizeRelay(value.relay),net:cleanNet(value.net),inflight:cleanInflight(value.inflight),
     // Older agents send no perf block; their machine then shows zeros rather than a guess.
     perf:value.perf?cleanPerf(value.perf):mergePerf(nodes),
     totalRequests:nodes.reduce((sum,node)=>sum+node.requests,0),
@@ -107,8 +108,8 @@ export function sanitizeTelemetry(value) {
   };
 }
 
-export function telemetryFromMetrics(snapshot, relay=null) {
-  return sanitizeTelemetry({version:1,startedAt:snapshot?.startedAt,nodes:snapshot?.nodes,daily:snapshot?.daily,perf:snapshot?.perf,inflight:snapshot?.inflight,relay})||sanitizeTelemetry({nodes:[],daily:{}});
+export function telemetryFromMetrics(snapshot, relay=null, net=null) {
+  return sanitizeTelemetry({version:1,startedAt:snapshot?.startedAt,nodes:snapshot?.nodes,daily:snapshot?.daily,perf:snapshot?.perf,inflight:snapshot?.inflight,relay,net})||sanitizeTelemetry({nodes:[],daily:{}});
 }
 
 export function aggregateTelemetry(items) {

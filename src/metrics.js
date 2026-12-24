@@ -93,15 +93,29 @@ function perfView(perf) {
 }
 
 export class ThrottleTransform extends Transform {
-  constructor(bytesPerSecond = 0,onBytes=null) { super(); this.rate=bytesPerSecond; this.onBytes=typeof onBytes==='function'?onBytes:null;this.next=Date.now(); this.bytes=0; this.timer=null; }
+  constructor(bytesPerSecond = 0,onBytes=null,waiting=null) { super(); this.waiting=waiting; this.rate=bytesPerSecond; this.onBytes=typeof onBytes==='function'?onBytes:null;this.next=Date.now(); this.bytes=0; this.timer=null; }
   _transform(chunk, encoding, callback) {
     this.bytes+=chunk.length;this.onBytes?.(chunk.length);
     if(!this.rate){this.push(chunk);return callback();}
     const now=Date.now(), wait=Math.max(0,this.next-now); this.next=Math.max(now,this.next)+(chunk.length/this.rate)*1000;
     // Pushing after the stream was torn down (client aborted a rate-limited stream) throws.
-    this.timer=setTimeout(()=>{this.timer=null;if(this.destroyed)return callback();this.push(chunk);callback()},wait);
+    if(wait)this.waiting?.('cap');
+    this.timer=setTimeout(()=>{this.timer=null;if(wait)this.waiting?.('up');if(this.destroyed)return callback();this.push(chunk);callback()},wait);
   }
   _destroy(error, callback) { if(this.timer){clearTimeout(this.timer);this.timer=null;} callback(error); }
+}
+
+// What a stream's speed depends on, from what the relay spent the last seconds waiting for: bytes from
+// the origin (up), a speed limit (cap), or the viewer's side. The viewer's side is its line, unless the
+// stream has shown it can go much faster: then the player has enough buffered and only tops it up.
+const WINDOW_KEEP=0.85,LIMIT_AFTER_MS=3000;
+const newWait=t=>({who:'up',since:t,up:0,down:0,cap:0,bytes:0,ms:0,best:0});
+function bookWait(w,t){w[w.who]+=t-w.since;w.since=t;}
+export function streamLimit(w,ageMs){
+  if(ageMs<LIMIT_AFTER_MS||!w.ms)return'';
+  if(w.up>=w.down&&w.up>=w.cap)return'up';
+  if(w.cap>=w.down)return'cap';
+  return w.bytes/w.ms*3<=w.best?'full':'line';
 }
 
 export class Metrics {
@@ -179,6 +193,8 @@ export class Metrics {
     // still holds its socket open, as opposed to one that is actually streaming.
     for(const st of this.inflight){
       if(st.playback)moving=true;
+      const w=st.wait,age=t-st.born;bookWait(w,t);for(const k of ['up','down','cap','bytes','ms'])w[k]*=WINDOW_KEEP;w.ms+=elapsedMs;w.bytes+=st.written-st.seen;
+      if(age>=1000)w.best=Math.max(w.best,(st.written-pipe)/age);
       const grew=st.written-st.seen;if(grew){st.seen=st.written;st.last=now;}
       // A stream retired by a stop report that keeps pulling, tick after tick and past anything the
       // buffers could still be soaking up, is being watched (another player behind the same address,
@@ -217,7 +233,7 @@ export class Metrics {
       // Move this response's credited total to `target`, taking bytes back if it was over-credited.
       settle:(target,seconds=1)=>{const delta=target-st.credited;st.credited=target;if(delta)for(const p of [perf,total])spread(p,delta,seconds);}};
     st.node=route.alias||id;st.routeId=id;st.playback=playback;st.device=viewer?.device||'';st.ip=viewer?.ip||'';st.bornAt=Date.now();st.last=st.bornAt;st.seen=0;
-    st.key=resource?`${id} ${st.device||st.ip} ${resource}`:'';st.offset=Number(offset)||0;st.counted=false;
+    st.key=resource?`${id} ${st.device||st.ip} ${resource}`:'';st.offset=Number(offset)||0;st.counted=false;st.wait=newWait(st.born);
     this.holding.add(st);this.inflight.add(st);started=performance.now();
     if(playback){this.count(st);this.ensureSampler();if(st.key)this.continued(st);}
     // This callback runs once per network chunk on unlimited media streams. Keep it to plain
@@ -240,6 +256,7 @@ export class Metrics {
       this.emit();
     };
     finish.addBytes=addBytes;
+    finish.waiting=who=>{const w=st.wait;if(w.who===who)return;bookWait(w,this.clock());w.who=who;};
     // The viewer left before the response finished: the stock never reached it. If the close already
     // ran finish() (stream teardown can report first), take back what that credited.
     finish.clientAborted=()=>{if(st.aborted)return;st.aborted=true;this.holding.delete(st);
@@ -276,7 +293,7 @@ export class Metrics {
       if(st.stopped)continue;const key=st.playback?'active':'waiting';c[key]++;total[key]++;if(st.playback&&now-st.last>=IDLE_MS){c.idle++;total.idle++;}}
     return{by,total};}
   // The longest-open requests, for the per-machine connection list (admin only, no addresses).
-  inflightList(limit=20,now=Date.now()){return[...this.inflight].sort((a,b)=>a.bornAt-b.bornAt).slice(0,limit).map(st=>({node:String(st.node),kind:st.stopped?'stopped':st.playback?'stream':'request',ageSec:Math.round((now-st.bornAt)/1000),idleSec:Math.round((now-st.last)/1000),bytes:st.written}));}
+  inflightList(limit=20,now=Date.now()){return[...this.inflight].sort((a,b)=>a.bornAt-b.bornAt).slice(0,limit).map(st=>({node:String(st.node),kind:st.stopped?'stopped':st.playback?'stream':'request',ageSec:Math.round((now-st.bornAt)/1000),idleSec:Math.round((now-st.last)/1000),bytes:st.written,mbps:st.wait.ms?mbps(st.wait.bytes,st.wait.ms):0,limit:st.playback&&!st.stopped?streamLimit(st.wait,this.clock()-st.born):''}));}
   // Out-of-band notice: a stream opened or closed, so the live view changed before the next tick.
   // A node, or the whole machine, with no playback stream open for STOP_GRACE_MS is not being watched:
   // its live rate reads zero at once, whatever the last partial second held. Once per stop: what the

@@ -117,6 +117,6 @@ export function publicAgent(agent, data, runtime=null, now=Date.now()) {
     desiredRevision:Number(runtime?.desiredRevision??agent.desiredRevision??0),appliedRevision:Number(runtime?.appliedRevision??agent.appliedRevision??0),
     inSync:runtime?.inSync===true||(Number(agent.desiredRevision||0)===Number(agent.appliedRevision||0)&&agent.applyState==='active'),
     lastAck:runtime?.lastAck||agent.lastAck||null,error:runtime?.error||agent.error||'',telemetry:runtime?.telemetry||agent.telemetry||null,lastTelemetryAt:runtime?.lastTelemetryAt||agent.lastTelemetryAt||null,canDelete:!local,bandwidthMbps:Number(agent.bandwidthMbps||0),agentVersion:local?'':String(agent.agentVersion||''),agentBuild:local?'':String(agent.agentBuild||''),
-    canShareDomain:!local&&(agent.capabilities||[]).includes('shared-domain-v1'),canRemoteUpdate:!local&&(agent.capabilities||[]).includes('host-update-v1'),updatePending:!local&&!!agent.updateRequest,updateStatus:local?null:(agent.updateStatus||null)
+    canShareDomain:!local&&(agent.capabilities||[]).includes('shared-domain-v1'),canRemoteUpdate:!local&&(agent.capabilities||[]).includes('host-update-v1'),updatePending:!local&&!!agent.updateRequest,updateWaiting:!local&&!!agent.updateRequest?.whenQuiet,updateStatus:local?null:(agent.updateStatus||null)
   };
 }

@@ -102,6 +102,9 @@ EOF
   systemctl enable --now aegis-relay-agent-shared.path
   printf '2\n' > "$INSTALL_DIR/data/host-shared-ready"; chmod 644 "$INSTALL_DIR/data/host-shared-ready"
 fi
+# Host TCP settings for the panel to show. Informational only, so a failure never stops this script.
+install -m 0755 "$TMP_DIR/source/scripts/agent-host-net.sh" "$INSTALL_DIR/agent-host-net.sh"
+sh "$INSTALL_DIR/agent-host-net.sh" install || true
 cd "$INSTALL_DIR"; docker build -f Dockerfile.agent -t aegis-relay-agent:local .
 compose(){ if docker compose version >/dev/null 2>&1; then docker compose -f compose.agent.yml "$@"; else docker-compose -f compose.agent.yml "$@"; fi; }
 # Parse-check the freshly downloaded Compose file BEFORE touching the running container. The recovery
