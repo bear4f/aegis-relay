@@ -167,5 +167,5 @@ test('a panel-requested update is offered on check-in until the host reports it 
 
 test('agent calls to the panel are bounded and a failed check-in is retried within seconds',()=>{
   const main=fs.readFileSync(new URL('../src/agent-main.js',import.meta.url),'utf8');
-  assert.match(main,/signal:AbortSignal\.timeout\(timeoutMs\)/);assert.match(main,/metrics\.liveView\(\),3_000\)/);assert.match(main,/Math\.min\(60_000,2_000\*2\*\*/);
+  assert.match(main,/await httpFetch\(`\$\{PANEL_URL\}\$\{pathAndQuery\}`,options\)/);assert.match(main,/options=\{method,headers,timeoutMs\}/);assert.match(main,/metrics\.liveView\(\),3_000\)/);assert.match(main,/Math\.min\(60_000,2_000\*2\*\*/);
 });

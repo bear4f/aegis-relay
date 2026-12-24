@@ -15,6 +15,7 @@ import { telemetryFromMetrics } from './telemetry.js';
 import { HostNet } from './host-net.js';
 import { runtimeStats } from './runtime-stats.js';
 import { buildId } from './build-id.js';
+import { httpFetch } from './http-client.js';
 
 const DATA_DIR=process.env.AGENT_DATA_DIR||'/app/agent-data',IDENTITY_FILE=path.join(DATA_DIR,'identity.json'),CURRENT_FILE=path.join(DATA_DIR,'current.snapshot'),PREVIOUS_FILE=path.join(DATA_DIR,'previous.snapshot'),METRICS_FILE=path.join(DATA_DIR,'metrics.enc');
 const DOMAIN_REQUEST_FILE=path.join(DATA_DIR,'host-domain-request.json'),DOMAIN_STATUS_FILE=path.join(DATA_DIR,'host-domain-status.json');
@@ -56,7 +57,7 @@ async function enroll(){
     throw new Error('ENROLLMENT_TOKEN is required');
   }
   const identity=newIdentity(),requestNonce=randomToken(16),payload={protocolVersion:1,requestNonce,token,agent:{name:String(process.env.AGENT_NAME||os.hostname()).slice(0,80),signPublicKey:identity.signPublicKey,boxPublicKey:identity.boxPublicKey,agentVersion:VERSION,agentBuild:buildId(),capabilities:['registry-v1','config-v1','proxy-v1','telemetry-v1']},machine:{hostname:os.hostname().slice(0,80),architecture:process.arch,platform:process.platform}};
-  const response=await fetch(`${PANEL_URL}/api/agent/v1/enroll`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)}),raw=Buffer.from(await response.arrayBuffer()),result=JSON.parse(raw.toString('utf8'));
+  const response=await httpFetch(`${PANEL_URL}/api/agent/v1/enroll`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)}),raw=response.body,result=JSON.parse(raw.toString('utf8'));
   if(!response.ok){
     // A spent/expired token on an already-enrolled machine is just an accidental re-run of the same
     // install command — keep the working identity instead of aborting the installer with a stack
@@ -78,8 +79,8 @@ async function enroll(){
 async function signedRequest(identity,method,pathAndQuery,payload=null,timeoutMs=20_000){
   const body=payload===null?Buffer.alloc(0):Buffer.from(JSON.stringify(payload)),timestamp=Math.floor(Date.now()/1000),nonce=randomToken(16),contentHash=sha256(body);
   const signature=b64u(crypto.sign(null,Buffer.from(agentRequestInput({method,path:pathAndQuery,agentId:identity.agentId,timestamp,nonce,contentHash})),signPrivateKey(identity))),headers={'x-aegis-agent-id':identity.agentId,'x-aegis-timestamp':String(timestamp),'x-aegis-nonce':nonce,'x-aegis-content-sha256':contentHash,'x-aegis-signature':signature};
-  if(payload!==null)headers['content-type']='application/json';const options={method,headers,signal:AbortSignal.timeout(timeoutMs)};if(method!=='GET'&&payload!==null)options.body=body;
-  const response=await fetch(`${PANEL_URL}${pathAndQuery}`,options),raw=Buffer.from(await response.arrayBuffer());verifyResponse(response,raw,identity,nonce);return{response,raw,data:raw.length?JSON.parse(raw.toString('utf8')):null};
+  if(payload!==null)headers['content-type']='application/json';const options={method,headers,timeoutMs};if(method!=='GET'&&payload!==null)options.body=body;
+  const response=await httpFetch(`${PANEL_URL}${pathAndQuery}`,options),raw=response.body;verifyResponse(response,raw,identity,nonce);return{response,raw,data:raw.length?JSON.parse(raw.toString('utf8')):null};
 }
 
 function sealLocal(snapshot,identity){const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',storageKey(identity),iv),data=Buffer.concat([cipher.update(JSON.stringify(snapshot)),cipher.final()]);return JSON.stringify({v:1,iv:b64u(iv),tag:b64u(cipher.getAuthTag()),data:b64u(data)})}

@@ -1,13 +1,15 @@
+import { httpFetch } from './http-client.js';
+
 // The few Cloudflare DNS calls the shared domain needs. The token goes to api.cloudflare.com and
 // nowhere else, and never appears in an error message.
 const API='https://api.cloudflare.com/client/v4';
 export const RECORD_COMMENT='AegisRelay shared domain';
 
 export class Cloudflare{
-  constructor(token,{api=API,fetchImpl=fetch}={}){this.token=token;this.api=api;this.fetch=fetchImpl;}
+  constructor(token,{api=API,fetchImpl=httpFetch}={}){this.token=token;this.api=api;this.fetch=fetchImpl;}
   async call(method,path,payload){
     let response,data=null;
-    try{response=await this.fetch(`${this.api}${path}`,{method,headers:{authorization:`Bearer ${this.token}`,...(payload?{'content-type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{}),signal:AbortSignal.timeout(15_000)});}
+    try{response=await this.fetch(`${this.api}${path}`,{method,headers:{authorization:`Bearer ${this.token}`,...(payload?{'content-type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{}),timeoutMs:15_000});}
     catch{throw Object.assign(new Error('无法连接 Cloudflare，请稍后再试'),{status:502});}
     try{data=await response.json()}catch{}
     if(response.ok&&data?.success!==false)return data?.result;
