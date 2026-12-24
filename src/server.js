@@ -18,6 +18,7 @@ import { customConnectionKey } from './connection-key.js';
 import { isRouteAuthKey, newRouteAuthKey, ROUTE_AUTH_VERSION, routeChannels, routeTokenDigest } from './route-auth.js';
 import { LocalAgent } from './local-agent.js';
 import { agentEntryUrl, deploymentId, ensureLocalDeployment, LOCAL_AGENT_ID, normalizeAgentDomain, publicAgent, remoteAgentStatus, removeRouteDeployments, replaceAgentDeployments, routeEntryBaseUrl } from './agent-registry.js';
+import { AgentRollout, requestAgentUpdate } from './agent-rollout.js';
 import { AgentApi, liveFresh, enrollmentInstallCommand, issueEnrollment, normalizeCertificateEmail } from './agent-api.js';
 import { buildId } from './build-id.js';
 import { aggregateTelemetry, dashboardNodes, mergePerf, sanitizeTelemetry, telemetryFromMetrics } from './telemetry.js';
@@ -45,15 +46,15 @@ const nodeIcons = new NodeIcons({ dir: path.join(path.dirname(cfg.dataFile), 'no
 const DATA_DIR=path.dirname(cfg.dataFile),PANEL_UPDATE={request:path.join(DATA_DIR,'host-panel-update-request.json'),status:path.join(DATA_DIR,'host-panel-update-status.json'),ready:path.join(DATA_DIR,'host-panel-update-ready'),commit:path.join(DATA_DIR,'panel-commit')};
 let latestCommit={sha:'',at:0,error:''};
 const readText=file=>{try{return fs.readFileSync(file,'utf8').trim()}catch{return''}};
-async function newestCommit(){
-  if(Date.now()-latestCommit.at<30*60_000)return latestCommit;
+async function newestCommit(maxAge=30*60_000){
+  if(Date.now()-latestCommit.at<maxAge)return latestCommit;
   try{const sha=(await fetchBounded('https://api.github.com/repos/bear4f/aegis-relay/commits/main',{maxBytes:256,accept:'application/vnd.github.sha',timeout:8000})).toString('utf8').trim();latestCommit={sha:/^[0-9a-f]{40}$/.test(sha)?sha:'',at:Date.now(),error:''};}
   catch(error){latestCommit={sha:latestCommit.sha,at:Date.now()-25*60_000,error:String(error.message||'检查失败')};}
   return latestCommit;
 }
 function panelUpdateState(){
   const current=readText(PANEL_UPDATE.commit);let status=null;try{const v=JSON.parse(readText(PANEL_UPDATE.status)||'null');if(v&&typeof v==='object')status={requestId:String(v.requestId||'').slice(0,80),state:['pending','applying','active','failed'].includes(v.state)?v.state:'failed',message:String(v.message||'').slice(0,500),updatedAt:String(v.updatedAt||'').slice(0,40)}}catch{}
-  return{current:/^[0-9a-f]{40}$/.test(current)?current:'',latest:latestCommit.sha,checkError:latestCommit.error,available:!!latestCommit.sha&&!!current&&latestCommit.sha!==current,ready:fs.existsSync(PANEL_UPDATE.ready),pending:fs.existsSync(PANEL_UPDATE.request),status,build:buildId()};
+  return{current:/^[0-9a-f]{40}$/.test(current)?current:'',latest:latestCommit.sha,checkError:latestCommit.error,available:!!latestCommit.sha&&!!current&&latestCommit.sha!==current,rollout:rollout.view(),behind:rollout.behind().length,ready:fs.existsSync(PANEL_UPDATE.ready),pending:fs.existsSync(PANEL_UPDATE.request),status,build:buildId()};
 }
 const iconLibraries = () => nodeIcons.list(Array.isArray(store.data.settings.iconLibraries)?store.data.settings.iconLibraries:[]);
 const pruneNodeIcons = () => nodeIcons.prune(new Set(store.data.routes.map(r=>r.icon).filter(Boolean)));
@@ -71,6 +72,7 @@ const rateListeners=new Set();
 const probeTraffic = new ProbeTraffic({store});
 // The network card also carries whatever else runs on the machine, so the larger figure decides when it is full.
 const sharedDomains = new SharedDomains({store,over:id=>probeTraffic.over(id),left:id=>probeTraffic.left(id),panelHost:()=>baseHostname(cfg.publicBaseUrl),directory:process.env.ACME_DIRECTORY||undefined,load:agent=>{const v=newerLive(agent)?.totalMbps??agent.telemetry?.perf?.currentMbps;const own=Number.isFinite(Number(v))?Number(v):null,card=probeTraffic.mbps(agent.id);return card===null?own:Math.max(own??0,card)}});
+const rollout = new AgentRollout({store,build:buildId,panelStatus:()=>panelUpdateState().status,inUse:id=>sharedDomains.items.some(item=>item.data?.current===id)});
 const agentApi = new AgentApi({store,version:APP_VERSION,sharedDomain:sharedDomains,onTelemetry:()=>{for(const fn of telemetryListeners)fn()},onLive:()=>{for(const fn of rateListeners)fn()}});
 const metrics = new Metrics(store);
 metrics.onTick(()=>{for(const fn of rateListeners)fn()});
@@ -339,13 +341,18 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
     store.audit('account.totp_disabled',ip(req));store.save();
     return json(res,200,{ok:true});
   }
-  if (req.method === 'GET' && rel === '/panel-update') { await newestCommit(); return json(res,200,panelUpdateState()); }
+  if (req.method === 'GET' && rel === '/panel-update') { await newestCommit(/[?&]fresh=1\b/.test(req.url)?15_000:undefined); return json(res,200,panelUpdateState()); }
   if (req.method === 'POST' && rel === '/panel-update') {
     const b=await body(req);if(!verifyPassword(String(b.password||''),admin().passwordHash)){store.audit('panel.update.denied',ip(req));return json(res,403,{error:'密码不正确'});}
+    if(rollout.active)return json(res,409,{error:'代理机器正在更新，请等它完成'});
+    // Already on the newest code: no need to restart the panel only to reach the machines.
+    if(b.machines===true){await newestCommit(15_000);const s=panelUpdateState();if(s.current&&s.latest===s.current&&!s.pending){
+      if(!s.behind)return json(res,409,{error:'面板和代理机器都已是最新'});
+      rollout.begin();store.audit('agents.rollout_started',ip(req));return json(res,202,panelUpdateState());}}
     if(!fs.existsSync(PANEL_UPDATE.ready))return json(res,409,{error:'主机还没有安装面板更新单元，请先在面板机器执行一次 sudo aegis-relay update'});
     if(fs.existsSync(PANEL_UPDATE.request))return json(res,409,{error:'更新已在进行中'});
     const requestId=randomToken(18),at=new Date().toISOString(),write=(file,value)=>{const tmp=`${file}.${process.pid}.tmp`;fs.writeFileSync(tmp,JSON.stringify(value)+'\n',{mode:0o644});fs.renameSync(tmp,file)};
-    write(PANEL_UPDATE.status,{requestId,state:'pending',message:'等待主机开始更新',updatedAt:at});write(PANEL_UPDATE.request,{version:1,requestId,requestedAt:at});
+    write(PANEL_UPDATE.status,{requestId,state:'pending',message:'等待主机开始更新',updatedAt:at});if(b.machines===true)rollout.arm(requestId);write(PANEL_UPDATE.request,{version:1,requestId,requestedAt:at});
     store.audit('panel.update.requested',ip(req));store.save();return json(res,202,panelUpdateState());
   }
   if (req.method === 'GET' && rel === '/icon-libraries') return json(res,200,{libraries:iconLibraries()});
@@ -355,7 +362,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   if (req.method === 'POST' && rel === '/node-icons') {const b=await body(req,Math.ceil(MAX_NODE_ICON_BYTES*1.4)+1024);let icon;if(typeof b.data==='string'&&b.data){const m=b.data.match(/^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/);if(!m)return json(res,400,{error:'仅支持 PNG、JPG、GIF 或 WebP 图片'});icon=nodeIcons.store(Buffer.from(m[1],'base64'));}else if(typeof b.url==='string'&&b.url.trim())icon=await nodeIcons.saveUrl(b.url.trim());else{const lib=iconLibraries().find(l=>l.id===String(b.library||''));if(!lib)return json(res,404,{error:'图标库不存在'});icon=await nodeIcons.save(lib,Number(b.index));}return json(res,201,{icon});}
   if (req.method === 'GET' && rel === '/routes') return json(res,200,{routes:store.data.routes.map(publicRoute).sort((a,b)=>a.sortOrder-b.sortOrder||Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name))});
   // Sort is stable, so machines that never got an explicit order keep their registration order.
-  if (req.method === 'GET' && rel === '/agents') return json(res,200,{panelVersion:APP_VERSION,panelBuild:buildId(),agents:store.data.agents.map(a=>{const v=agentView(a);return{...v,traffic:probeTraffic.reading(a.id),telemetry:slimTelemetry(v.telemetry)}}).sort((a,b)=>a.sortOrder-b.sortOrder)});
+  if (req.method === 'GET' && rel === '/agents') return json(res,200,{panelVersion:APP_VERSION,panelBuild:buildId(),rollout:rollout.view(),agents:store.data.agents.map(a=>{const v=agentView(a);return{...v,traffic:probeTraffic.reading(a.id),telemetry:slimTelemetry(v.telemetry)}}).sort((a,b)=>a.sortOrder-b.sortOrder)});
   if (req.method === 'POST' && rel === '/agents/enrollment') {const b=await body(req);if(b.domain&&sharedDomains.uses(normalizeAgentDomain(b.domain)))return json(res,409,{error:'这个域名正作为共用域名使用'});const issued=issueEnrollment(store.data,{name:b.name,domain:b.domain,routeIds:b.routeIds});let command;try{command=enrollmentInstallCommand({publicBaseUrl:cfg.publicBaseUrl,token:issued.token,name:issued.record.name,domain:issued.record.domain,email:store.data.settings.certificateEmail});}catch(error){store.data.enrollmentTokens=store.data.enrollmentTokens.filter(item=>item!==issued.record);throw error;}store.audit('agent.enrollment_created',ip(req),issued.record.id);return json(res,201,{expiresAt:issued.record.expiresAt,command,uninstallCommand:'sudo aegis-relay-agent uninstall'});}
   if (req.method === 'GET' && rel === '/dashboard') return json(res,200,dashboardSnapshot());
   if (req.method === 'GET' && rel === '/access') return json(res,200,{nodes:accessSnapshot()});
@@ -410,12 +417,16 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
     if(!sharedMatch[2]&&req.method==='PUT'){const view=await item.configure(await body(req));store.audit('shared_domain.updated',ip(req),view.domain);return json(res,200,view);}
     if(!sharedMatch[2]&&req.method==='DELETE'){const b=await body(req),domain=item.data?.domain||'';await sharedDomains.remove(item.id,{force:b.force===true});store.audit('shared_domain.removed',ip(req),domain);return json(res,200,{ok:true});}
   }
+  if(req.method==='POST'&&rel==='/agents/update-all'){
+    if(rollout.active)return json(res,409,{error:'代理机器正在更新，请等它完成'});
+    const count=rollout.begin();if(!count)return json(res,409,{error:'没有需要更新的代理机器'});
+    store.audit('agents.rollout_started',ip(req),`${count} 台`);return json(res,202,{count,rollout:rollout.view()});}
   const updateMatch=req.method==='POST'&&rel.match(/^\/agents\/([^/]+)\/update$/);
   if(updateMatch){const agent=store.data.agents.find(item=>item.id===updateMatch[1]);if(!agent)return json(res,404,{error:'agent not found'});
     if(agent.id===LOCAL_AGENT_ID)return json(res,409,{error:'面板本机随面板一起更新：sudo aegis-relay update'});
     if(!(agent.capabilities||[]).includes('host-update-v1'))return json(res,409,{error:'这台机器还不支持面板更新，请先在该机器执行一次 sudo aegis-relay-agent update'});
     if(remoteAgentStatus(agent)==='offline')return json(res,409,{error:'这台机器当前失联，无法下发更新'});
-    agent.updateRequest={id:randomToken(18),at:new Date().toISOString()};agent.updateStatus={requestId:agent.updateRequest.id,state:'pending',message:'等待机器领取更新',updatedAt:agent.updateRequest.at};
+    requestAgentUpdate(agent);
     store.audit('agent.update.requested',ip(req),agent.name||agent.id);store.save();
     return json(res,202,{agent:agentView(agent)});}
   const agentMatch=rel.match(/^\/agents\/([^/]+)$/);if(agentMatch){const agent=store.data.agents.find(item=>item.id===agentMatch[1]);if(!agent)return json(res,404,{error:'agent not found'});
@@ -472,6 +483,6 @@ process.on('unhandledRejection',err=>console.error('[aegis] unhandled rejection'
 const flushTimer=setInterval(()=>store.save(),60_000);flushTimer.unref();
 // Keep the rate trace filling while nobody has the dashboard open; an open dashboard already samples it.
 const rateTimer=setInterval(()=>{if(Date.now()-rateHistory.lastAt()<4500)return;try{const {machines}=machineTelemetryList();rateHistory.record(liveRate(machines))}catch{}},5000);rateTimer.unref();
-probeTraffic.start();sharedDomains.start();
+probeTraffic.start();sharedDomains.start();rollout.start();
 const reminderTimer=setInterval(()=>notifier.tick(store.data.routes),60*60_000);reminderTimer.unref();
 for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>{clearInterval(flushTimer);clearInterval(reminderTimer);store.save();admin.close();proxy.close(()=>process.exit(0));setTimeout(()=>process.exit(1),10_000).unref();});

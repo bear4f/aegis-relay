@@ -966,7 +966,7 @@ $('#copy-diagnostic').onclick=async()=>{try{await navigator.clipboard.writeText(
 
 // Audit events keep their stable English codes on the server; the panel names them in Chinese and groups
 // them so the list can be filtered by kind and searched (all client-side over the last 100 events).
-const AUDIT_NAMES={'probe.updated':'保存探针流量','probe.removed':'停用探针流量','probe.quota_reached':'机器流量用到设定值','probe.quota_cleared':'机器流量已重置','panel.update.requested':'更新面板','panel.update.denied':'更新面板被拒绝（密码错误）','login.recovery_used':'使用恢复码登录','agent.update.requested':'下发代理更新','login.success':'登录成功','login.failed':'登录失败','login.denied':'登录被拒绝','logout':'退出登录','setup.denied':'初始化被拒绝','admin.initialized':'创建管理员','account.password_changed':'修改密码','account.password_denied':'修改密码被拒绝','account.totp_enabled':'开启两步验证','account.totp_disabled':'关闭两步验证','account.totp_failed':'两步验证失败','account.icon_updated':'更换面板图标','account.icon_reset':'恢复默认图标','route.created':'新增节点','route.updated':'修改节点','route.deleted':'删除节点','route.access_mode_changed':'切换连接密码模式','route.key_rotated':'更换连接密码','route.credentials_viewed':'查看节点凭据','route.channel_added':'添加分发通道','route.channel_removed':'删除分发通道','route.diagnosed':'执行诊断','route.reminder_completed':'完成到期提醒','routes.imported':'批量导入节点','agent.enrollment_created':'生成机器安装指令','agent.enrolled':'代理机器注册','agent.updated':'修改代理机器','agent.deleted':'删除代理机器','agent.local_domain_requested':'切换本机代理域名','deployment.certificate_email_updated':'更新证书邮箱','notifications.updated':'更新通知设置','notifications.tested':'发送测试通知','store.schema_migrated':'数据结构升级'};
+const AUDIT_NAMES={'probe.updated':'保存探针流量','probe.removed':'停用探针流量','probe.quota_reached':'机器流量用到设定值','probe.quota_cleared':'机器流量已重置','panel.update.requested':'更新面板','panel.update.denied':'更新面板被拒绝（密码错误）','login.recovery_used':'使用恢复码登录','agent.update.requested':'下发代理更新','agents.rollout_started':'开始逐台更新代理机器','agents.rollout_done':'代理机器更新完成','agents.rollout_stopped':'代理机器更新已停止','login.success':'登录成功','login.failed':'登录失败','login.denied':'登录被拒绝','logout':'退出登录','setup.denied':'初始化被拒绝','admin.initialized':'创建管理员','account.password_changed':'修改密码','account.password_denied':'修改密码被拒绝','account.totp_enabled':'开启两步验证','account.totp_disabled':'关闭两步验证','account.totp_failed':'两步验证失败','account.icon_updated':'更换面板图标','account.icon_reset':'恢复默认图标','route.created':'新增节点','route.updated':'修改节点','route.deleted':'删除节点','route.access_mode_changed':'切换连接密码模式','route.key_rotated':'更换连接密码','route.credentials_viewed':'查看节点凭据','route.channel_added':'添加分发通道','route.channel_removed':'删除分发通道','route.diagnosed':'执行诊断','route.reminder_completed':'完成到期提醒','routes.imported':'批量导入节点','agent.enrollment_created':'生成机器安装指令','agent.enrolled':'代理机器注册','agent.updated':'修改代理机器','agent.deleted':'删除代理机器','agent.local_domain_requested':'切换本机代理域名','deployment.certificate_email_updated':'更新证书邮箱','notifications.updated':'更新通知设置','notifications.tested':'发送测试通知','store.schema_migrated':'数据结构升级'};
 const AUDIT_KINDS=[['all','全部'],['login','登录'],['node','节点'],['agent','机器'],['system','系统']];
 function auditKind(action){const a=String(action||'');return /^(login|logout|setup)/.test(a)||a.startsWith('account.totp')||a.startsWith('account.password')?'login':/^routes?\./.test(a)?'node':a.startsWith('agent.')?'agent':'system'}
 function auditName(action){const a=String(action||'');if(AUDIT_NAMES[a])return AUDIT_NAMES[a];const m=/^agent\.config_(.+)$/.exec(a);if(m)return({applied:'机器应用配置',failed:'机器配置失败',rejected:'机器拒绝配置'})[m[1]]||'机器配置回执';return a}
@@ -991,7 +991,7 @@ async function persistAgentOrder(){
 }
 let updateWatchTimer=null,updateWatchUntil=0;
 async function loadAgents(){
-  const d=await call('/agents');state.agents=d.agents||[];state.panelVersion=d.panelVersion||"";state.panelBuild=d.panelBuild||"";if(!updateWatchTimer&&state.agents.some(a=>a.updatePending||['pending','applying'].includes(a.updateStatus?.state)))watchAgentUpdates();
+  const d=await call('/agents');state.agents=d.agents||[];state.panelVersion=d.panelVersion||"";state.panelBuild=d.panelBuild||"";state.rollout=d.rollout||null;if(!updateWatchTimer&&(['armed','running'].includes(state.rollout?.state)||state.agents.some(a=>a.updatePending||['pending','applying'].includes(a.updateStatus?.state))))watchAgentUpdates();
   renderAgents();
 }
 let dragAgentId=null;
@@ -1037,11 +1037,11 @@ function updateNotice(a,local,current){
 // Machines that would show an 更新 button: remote, reachable, unit installed, behind the panel, idle.
 function agentOutdated(a){return a.transport!=='loopback'&&!!a.agentVersion&&!!state.panelVersion&&!(a.agentVersion===state.panelVersion&&(!state.panelBuild||a.agentBuild===state.panelBuild))}
 function updatableAgents(){return state.agents.filter(a=>agentOutdated(a)&&a.canRemoteUpdate&&a.status!=='offline'&&!a.updatePending&&!['pending','applying'].includes(a.updateStatus?.state))}
-function renderUpdateAll(){const btn=$('#update-all-agents');if(!btn)return;const remote=state.agents.some(a=>a.transport!=='loopback'),n=updatableAgents().length;btn.hidden=!remote;btn.disabled=!n;btn.textContent=n?`全部更新（${n}）`:'全部已最新';btn.title=n?'':'没有落后于面板的在线机器'}
-$('#update-all-agents').onclick=async()=>{const list=updatableAgents(),btn=$('#update-all-agents');if(!list.length)return;if(!await confirmAction(`向 ${list.length} 台机器下发更新？每台更新时会短暂重启代理程序。`))return;btn.disabled=true;let ok=0;const fails=[];for(const a of list){try{await call(`/agents/${a.id}/update`,{method:'POST'});ok++}catch(e){fails.push(`${a.name||a.id}：${e.message}`)}}btn.disabled=false;toast(fails.length?`已下发 ${ok} 台，${fails.length} 台失败：${fails[0]}`:`已向 ${ok} 台机器下发更新`,!!fails.length);await loadAgents();watchAgentUpdates()};
+function renderUpdateAll(){const btn=$('#update-all-agents');if(!btn)return;const r=state.rollout;if(['armed','running'].includes(r?.state)){btn.hidden=false;btn.disabled=true;btn.textContent=r.state==='armed'?'等待面板更新':`更新中（${r.done}/${r.total}）`;btn.title=rolloutText(r);return}const remote=state.agents.some(a=>a.transport!=='loopback'),n=updatableAgents().length;btn.hidden=!remote;btn.disabled=!n;btn.textContent=n?`全部更新（${n}）`:'全部已最新';btn.title=n?'':'没有落后于面板的在线机器'}
+$('#update-all-agents').onclick=async()=>{const n=updatableAgents().length,btn=$('#update-all-agents');if(!n||!await confirmAction(`逐台更新 ${n} 台机器？每台会短暂重启代理程序，一台失败就停下。`))return;btn.disabled=true;try{await call('/agents/update-all',{method:'POST'});toast('已开始逐台更新')}catch(e){toast(e.message,true)}await loadAgents();watchAgentUpdates()};
 function watchAgentUpdates(){
   clearTimeout(updateWatchTimer);updateWatchUntil=Math.max(updateWatchUntil,Date.now()+20*60_000);
-  const tick=async()=>{try{await loadAgents()}catch{}const busy=state.agents.some(a=>a.updatePending||['pending','applying'].includes(a.updateStatus?.state));if(busy&&Date.now()<updateWatchUntil)updateWatchTimer=setTimeout(tick,4000);else updateWatchTimer=null};
+  const tick=async()=>{try{await loadAgents()}catch{}const busy=['armed','running'].includes(state.rollout?.state)||state.agents.some(a=>a.updatePending||['pending','applying'].includes(a.updateStatus?.state));if(busy&&Date.now()<updateWatchUntil)updateWatchTimer=setTimeout(tick,4000);else updateWatchTimer=null};
   updateWatchTimer=setTimeout(tick,4000);
 }
 function agentStats(a){
@@ -1125,19 +1125,30 @@ function qrSvg(qr){
 function showTotpStage(stage){for(const id of ['#totp-off','#totp-setup','#totp-on'])$(id).classList.toggle('hidden',id!=='#'+stage)}
 // Panel self-update: compare the installed commit with GitHub main, then hand the update to the host
 // unit. The panel restarts while it runs; the page waits for a new build and reloads itself.
-async function loadPanelUpdate(){
-  let d;try{d=await call('/panel-update')}catch{return}
+// What the one-by-one update of the machines is doing, in one sentence; '' when there is nothing to say.
+function rolloutText(r){
+  if(!r)return'';if(r.state==='armed')return'面板更新好以后，会接着逐台更新代理机器。';
+  if(r.state==='running')return`正在更新代理机器：已完成 ${r.done} / ${r.total}${r.current?`，现在是 ${r.current}`:''}。`;
+  const left=[r.skipped.length?`${r.skipped.join('、')} 不在线，没有更新`:'',r.manual.length?`${r.manual.join('、')} 要先在机器上手动更新一次`:''].filter(Boolean).join('；');
+  if(r.state==='failed')return`代理机器更新已停止：${r.message}${r.total>r.done+1?'，后面的没有继续':''}。`;
+  return Date.now()-r.at<864e5&&(r.done||left)?`${r.done?`${r.done} 台代理机器已更新`:''}${r.done&&left?'；':''}${left}。`:'';
+}
+let rolloutTimer=null;
+async function loadPanelUpdate(fresh=false){
+  let d;try{d=await call('/panel-update'+(fresh?'?fresh=1':''))}catch(e){if(fresh)toast(e.message,true);return}
+  const rolling=['armed','running'].includes(d.rollout?.state);clearTimeout(rolloutTimer);if(rolling)rolloutTimer=setTimeout(loadPanelUpdate,4000);
   const working=d.pending||['pending','applying'].includes(d.status?.state),failed=d.status?.state==='failed';
   $('#update-dot').hidden=!d.available||working;
   if(!$('#panel-update-hint'))return d;
   const pill=$('#panel-update-state');
-  write(pill,working?'更新中':d.available?'有新版本':d.current?'已是最新':'');pill.className='pill'+(d.available||working?' warn':'');
+  write(pill,working||rolling?'更新中':d.available?'有新版本':d.current&&d.latest?'已是最新':'');pill.className='pill'+(d.available||working||rolling?' warn':'');
   write($('#panel-update-hint'),working?`正在更新：${d.status?.message||'等待主机开始更新'}。面板会重启一两分钟，完成后页面自动刷新。`:
     failed?`上次更新失败：${d.status.message}`:
     !d.ready?'在面板机器执行一次 sudo aegis-relay update 后，就可以在这里一键更新。':
     d.available?`GitHub 上有新版本（${d.latest.slice(0,7)}），当前 ${d.current.slice(0,7)}。`:
-    d.current?`当前 ${d.current.slice(0,7)}，已是最新。`:(d.checkError?`暂时无法检查新版本：${d.checkError}`:'无法确定当前安装的版本，仍可直接更新到最新。'));
-  $('#panel-update-form').hidden=!d.ready||working;
+    d.current&&d.latest?`当前 ${d.current.slice(0,7)}，已是最新。`:(d.checkError?`暂时无法检查新版本：${d.checkError}`:'无法确定当前安装的版本，仍可直接更新到最新。'));
+  const note=rolloutText(d.rollout);$('#rollout-hint').hidden=!note;write($('#rollout-hint'),note);
+  $('#panel-update-form').hidden=!d.ready||working||rolling;write($('#panel-update-btn'),d.available?'更新':d.behind?`更新 ${d.behind} 台代理机器`:'重新检查并更新');
   if(working)waitForPanelRestart(d.build);
   return d;
 }
@@ -1151,7 +1162,8 @@ function waitForPanelRestart(build){
     if(Date.now()>until){clearInterval(restartWatch);restartWatch=null}
   },5000);
 }
-$('#panel-update-btn').onclick=async()=>{const password=value('#panel-update-password');if(!password)return toast('请输入登录密码',true);const b=$('#panel-update-btn');b.disabled=true;try{await call('/panel-update',{method:'POST',body:JSON.stringify({password})});setValue('#panel-update-password','');toast('已开始更新，面板稍后会重启');await loadPanelUpdate()}catch(e){toast(e.message,true)}finally{b.disabled=false}};
+$('#panel-update-btn').onclick=async()=>{const password=value('#panel-update-password');if(!password)return toast('请输入登录密码',true);const b=$('#panel-update-btn');b.disabled=true;try{await call('/panel-update',{method:'POST',body:JSON.stringify({password,machines:$('#panel-update-machines').checked})});setValue('#panel-update-password','');const d=await loadPanelUpdate();toast(d?.rollout?.state==='running'?'面板已是最新，开始逐台更新代理机器':'已开始更新，面板稍后会重启')}catch(e){toast(e.message,true)}finally{b.disabled=false}};
+$('#panel-update-check').onclick=async()=>{const b=$('#panel-update-check');b.disabled=true;try{const d=await loadPanelUpdate(true);if(d)toast(d.checkError?`检查失败：${d.checkError}`:d.available?'有新版本':'面板已是最新',!!d.checkError)}finally{b.disabled=false}};
 $('#update-dot').onclick=()=>switchPage('account');
 async function loadAccount(){
   loadPanelUpdate();
