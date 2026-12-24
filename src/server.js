@@ -417,7 +417,8 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
     if(!sharedMatch[2]&&req.method==='PUT'){const view=await item.configure(await body(req));store.audit('shared_domain.updated',ip(req),view.domain);return json(res,200,view);}
     if(!sharedMatch[2]&&req.method==='DELETE'){const b=await body(req),domain=item.data?.domain||'';await sharedDomains.remove(item.id,{force:b.force===true});store.audit('shared_domain.removed',ip(req),domain);return json(res,200,{ok:true});}
   }
-  if(req.method==='POST'&&rel==='/agents/update-all'){
+  if(req.method==='POST'&&rel==='/agents/update-all'){const b=await body(req);
+    if(b.now===true&&rollout.active){rollout.hurry();return json(res,202,{rollout:rollout.view()});}
     if(rollout.active)return json(res,409,{error:'代理机器正在更新，请等它完成'});
     const count=rollout.begin();if(!count)return json(res,409,{error:'没有需要更新的代理机器'});
     store.audit('agents.rollout_started',ip(req),`${count} 台`);return json(res,202,{count,rollout:rollout.view()});}
@@ -426,7 +427,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
     if(agent.id===LOCAL_AGENT_ID)return json(res,409,{error:'面板本机随面板一起更新：sudo aegis-relay update'});
     if(!(agent.capabilities||[]).includes('host-update-v1'))return json(res,409,{error:'这台机器还不支持面板更新，请先在该机器执行一次 sudo aegis-relay-agent update'});
     if(remoteAgentStatus(agent)==='offline')return json(res,409,{error:'这台机器当前失联，无法下发更新'});
-    requestAgentUpdate(agent);
+    const b=await body(req);requestAgentUpdate(agent,Date.now(),{whenQuiet:b.now!==true});
     store.audit('agent.update.requested',ip(req),agent.name||agent.id);store.save();
     return json(res,202,{agent:agentView(agent)});}
   const agentMatch=rel.match(/^\/agents\/([^/]+)$/);if(agentMatch){const agent=store.data.agents.find(item=>item.id===agentMatch[1]);if(!agent)return json(res,404,{error:'agent not found'});

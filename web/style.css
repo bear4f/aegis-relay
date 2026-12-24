@@ -515,6 +515,7 @@ tr:hover .star,.star.on{opacity:1}
 .agent-stats strong{display:block;margin-top:3px;font-size:17px;font-weight:600;letter-spacing:-.02em;white-space:nowrap}
 .agent-stats strong .unit{font-size:12px}
 .agent-stats .warn strong{color:var(--amber)}
+.agent-stats.agent-net{border-top:0;padding-top:0}
 .agent-nodes{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;padding-bottom:16px;font-size:13.5px;color:var(--text-2)}
 .agent-nodes>small{display:none}
 .agent-nodes span{display:inline-flex;align-items:center;gap:6px}
@@ -527,9 +528,10 @@ tr:hover .star,.star.on{opacity:1}
 .agent-card details>summary::after{content:"";margin-left:auto;width:7px;height:7px;border-right:1.5px solid var(--subtle);border-bottom:1.5px solid var(--subtle);transform:rotate(45deg) translate(-2px,-2px);transition:transform .15s}
 .agent-card details[open]>summary::after{transform:rotate(-135deg) translate(-2px,-2px)}
 .agent-inflight ul{list-style:none;margin:0 0 16px;padding:0;border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden;font-size:13px}
-.agent-inflight li{display:grid;grid-template-columns:1.2fr .9fr 1fr .8fr 1fr;gap:8px;padding:9px 12px;color:var(--text-2);align-items:center}
+.agent-inflight li{display:grid;grid-template-columns:1.2fr .9fr 1fr .8fr .8fr 1.1fr;gap:8px;padding:9px 12px;color:var(--text-2);align-items:center}
 .agent-inflight li+li{border-top:1px solid var(--line)}
 .agent-inflight li span:last-child{text-align:right}
+.agent-inflight .look{color:var(--amber)}
 .agent-inflight li.quiet{color:var(--subtle)}
 .agent-inflight code{font-size:12.5px;color:var(--text)}
 .agent-inflight li.quiet code{color:var(--subtle)}
@@ -903,7 +905,7 @@ b.lat{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;wh
   .agent-live small{white-space:normal}
   .agent-live{grid-template-columns:132px minmax(0,1fr);margin-inline:-16px;padding-left:16px;gap:12px}
   .agent-inflight li{grid-template-columns:1fr 1fr 1fr}
-  .agent-inflight li span:nth-child(2),.agent-inflight li span:nth-child(4){display:none}
+  .agent-inflight li span:nth-child(2),.agent-inflight li span:nth-child(3),.agent-inflight li span:nth-child(4){display:none}
   .event{grid-template-columns:1fr;gap:2px}
   .table-toolbar{flex-direction:column;align-items:stretch}
   .table-search{width:100%}

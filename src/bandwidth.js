@@ -86,12 +86,20 @@ export class MachineLimiter {
 
 export const machineLimiter = new MachineLimiter();
 
-// Pipeline stage for streams that are not byte-resumable (or carry a node speed limit).
+// A node's own speed limit for one stream, asked the same way as a share of the machine's cap.
+export class StreamPacer {
+  constructor(bytesPerSecond, { now = Date.now } = {}) { this.rate = bytesPerSecond; this.now = now; this.free = now(); this.due = 0; }
+  take(bytes) { this.due = Math.max(this.now(), this.free); this.free = this.due + bytes / this.rate * 1000; return this.wait(); }
+  wait() { return Math.min(WAIT_SLICE_MS, Math.max(0, Math.ceil(this.due - this.now()))); }
+}
+
+// Pipeline stage for streams that are not byte-resumable.
 export class MachineThrottle extends Transform {
-  constructor(share) { super(); this.share = share; this.timer = null; }
+  constructor(share, waiting = () => {}) { super(); this.share = share; this.waiting = waiting; this.held = false; this.timer = null; }
   _transform(chunk, encoding, callback) {
     const send = wait => {
       if (this.destroyed) return callback();
+      if (!!wait !== this.held) { this.held = !!wait; this.waiting(wait ? 'cap' : 'up'); }
       if (!wait) { this.push(chunk); return callback(); }
       this.timer = setTimeout(() => { this.timer = null; send(this.share.wait()); }, wait);
     };

@@ -12,6 +12,7 @@ import { writeAtomic } from './store.js';
 import { handleUpgrade, makeProxyHandler, RELAY_SERVER_OPTIONS } from './proxy.js';
 import { Metrics } from './metrics.js';
 import { telemetryFromMetrics } from './telemetry.js';
+import { HostNet } from './host-net.js';
 import { runtimeStats } from './runtime-stats.js';
 import { buildId } from './build-id.js';
 
@@ -26,6 +27,7 @@ function codeVersion(){try{return JSON.parse(fs.readFileSync(new URL('../package
 const PANEL_URL=cleanPanel(process.env.PANEL_URL),AGENT_DOMAIN=String(process.env.AGENT_DOMAIN||'').trim(),VERSION=codeVersion(),PROXY_PORT=Number(process.env.AGENT_PROXY_PORT||8080);
 const AGENT_PROXY_MODE=String(process.env.AGENT_PROXY_MODE||'').trim().toLowerCase(),AGENT_PROXY_IP=String(process.env.AGENT_PROXY_IP||'').trim();
 const sha256=value=>b64u(crypto.createHash('sha256').update(value).digest());
+const hostNet=new HostNet(path.join(DATA_DIR,'host-net.json'));
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 function cleanPanel(value){const url=new URL(String(value||''));if(url.protocol!=='https:'||url.username||url.password||url.pathname!=='/'||url.search||url.hash)throw new Error('PANEL_URL must be an HTTPS origin');return url.origin;}
@@ -192,6 +194,6 @@ async function run(){const identity=loadIdentity();if(identity.panelUrl!==PANEL_
   const live={enabled:false,busy:false,again:false};
   const pushLive=()=>{if(!live.enabled)return;if(live.busy){live.again=true;return;}live.busy=true;live.again=false;
     signedRequest(identity,'POST','/api/agent/v1/live',metrics.liveView(),3_000).then(r=>{if(r.response.status===404)live.enabled=false}).catch(()=>{}).finally(()=>{live.busy=false;if(live.again)pushLive()})};
-  metrics.onTick?.(pushLive);for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{try{metricStore.save()}catch{}server.close(()=>process.exit(0));server.closeIdleConnections?.();setTimeout(()=>process.exit(0),5_000).unref()});for(;;){try{const telemetry=telemetryFromMetrics(metrics.snapshot(config.routeSource.getRoutes()),runtimeStats());if(Date.now()-lastMetricSave>=60_000){lastMetricSave=Date.now();try{metricStore.save()}catch(error){console.error('[aegis-agent] metrics save failed',error?.message||error)}}const status=await checkIn(identity,config,startedAt,bootId,healthy(),telemetry);live.enabled=Number(status.liveSeconds)>0;if(status.updateRequestId)requestHostUpdate(status.updateRequestId);const desiredMode=String(status.desiredMode||'');if(desiredMode==='ip'){if(ipSwitchNeeded())requestIpSwitch()}else if(status.desiredDomain){if(domainSwitchNeeded(status.desiredDomain))requestDomainSwitch(status.desiredDomain,status.certificateEmail)}try{await syncSharedDomain(identity,status.sharedDomainHash)}catch(error){console.error(`[aegis-agent] shared domain: ${error?.message||error}`)}if(Number(status.desiredRevision||0)>config.revision)await pollConfig(identity,config,healthy());failures=0;delay=Math.max(2_000,Number(status.heartbeatSeconds||15)*1000)}catch(error){config.error=String(error.message||error).slice(0,160);console.error(`[aegis-agent] ${config.error}`);delay=Math.min(60_000,2_000*2**Math.min(failures++,5))}await sleep(delay)}}
+  metrics.onTick?.(pushLive);for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{try{metricStore.save()}catch{}server.close(()=>process.exit(0));server.closeIdleConnections?.();setTimeout(()=>process.exit(0),5_000).unref()});for(;;){try{const telemetry=telemetryFromMetrics(metrics.snapshot(config.routeSource.getRoutes()),runtimeStats(),hostNet.read());if(Date.now()-lastMetricSave>=60_000){lastMetricSave=Date.now();try{metricStore.save()}catch(error){console.error('[aegis-agent] metrics save failed',error?.message||error)}}const status=await checkIn(identity,config,startedAt,bootId,healthy(),telemetry);live.enabled=Number(status.liveSeconds)>0;if(status.updateRequestId)requestHostUpdate(status.updateRequestId);const desiredMode=String(status.desiredMode||'');if(desiredMode==='ip'){if(ipSwitchNeeded())requestIpSwitch()}else if(status.desiredDomain){if(domainSwitchNeeded(status.desiredDomain))requestDomainSwitch(status.desiredDomain,status.certificateEmail)}try{await syncSharedDomain(identity,status.sharedDomainHash)}catch(error){console.error(`[aegis-agent] shared domain: ${error?.message||error}`)}if(Number(status.desiredRevision||0)>config.revision)await pollConfig(identity,config,healthy());failures=0;delay=Math.max(2_000,Number(status.heartbeatSeconds||15)*1000)}catch(error){config.error=String(error.message||error).slice(0,160);console.error(`[aegis-agent] ${config.error}`);delay=Math.min(60_000,2_000*2**Math.min(failures++,5))}await sleep(delay)}}
 
 if(process.argv.includes('--enroll'))await enroll();else await run();

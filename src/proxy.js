@@ -8,7 +8,7 @@ import dnsPromises from 'node:dns/promises';
 import { isPrivateIP } from './security.js';
 import { isRouteAuthKey, matchRouteChannel, verifyRouteToken } from './route-auth.js';
 import { ThrottleTransform } from './metrics.js';
-import { MachineThrottle, machineLimiter } from './bandwidth.js';
+import { MachineThrottle, StreamPacer, machineLimiter } from './bandwidth.js';
 import { performance } from 'node:perf_hooks';
 import { collectImage, imageCacheKey, imageCacheLifetime, serveCachedImage, sharedImageCache } from './image-cache.js';
 import { guardedLookup } from './lookup.js';
@@ -48,7 +48,7 @@ const httpMediaAgent = new http.Agent(MEDIA_AGENT_OPTIONS);
 const httpsMediaAgent = new https.Agent(MEDIA_AGENT_OPTIONS);
 // Plain integer counters, read with every heartbeat so a slow start or a stall can be traced to its
 // cause (stale pooled sockets, resumes, breaker trips, stuck clients) instead of guessed at.
-export const relayCounters={probationHeaders:0,staleRetries:0,sameRetries:0,resumeAttempts:0,resumeExhausted:0,pipelineStalls:0,drainTimeouts:0,circuitOpens:0};
+export const relayCounters={probationHeaders:0,staleRetries:0,sameRetries:0,resumeAttempts:0,lineSwitches:0,resumeExhausted:0,pipelineStalls:0,drainTimeouts:0,circuitOpens:0};
 const poolCount=table=>Object.values(table||{}).reduce((n,list)=>n+(list?.length||0),0);
 const poolStats=(...agents)=>({active:agents.reduce((n,a)=>n+poolCount(a.sockets),0),free:agents.reduce((n,a)=>n+poolCount(a.freeSockets),0),queued:agents.reduce((n,a)=>n+poolCount(a.requests),0)});
 export function dataPlaneStats(){
@@ -200,6 +200,13 @@ const MEDIA_RESUME_PROGRESS_BYTES=512*1024;
 // reopen sockets without limit.
 const MEDIA_RESUME_PER_MINUTE=8;
 const MEDIA_RESUME_TOTAL_CAP=48;
+// An origin that cannot be reached at all (restarting, a dropped route) is asked again after these
+// pauses for up to MEDIA_OUTAGE_MS, which a player's own buffer usually covers. Trying three times
+// within a few milliseconds, as before, ended the film for a two-second restart.
+const MEDIA_OUTAGE_BACKOFF_MS=[500,1000,2000,4000];
+const MEDIA_OUTAGE_MS=25_000;
+// How much of what was already sent is compared before another address continues the same file.
+const RESUME_TAIL_BYTES=64*1024;
 // Quick re-tries of a lone upstream that answered 502/503/504 or refused/reset a connection, before
 // any byte reached the client. Kept short: a genuinely dead upstream must still fail fast.
 const SAME_UPSTREAM_RETRIES=2;
@@ -304,12 +311,33 @@ function mediaResumePlan(method,status,headers) {
   return {start:0,end:length-1,total:length,length,validator:String(headers.etag||headers['last-modified']||'')};
 }
 
-function compatibleResume(status,headers,plan,next) {
+function compatibleResume(status,headers,plan,next,same=true) {
   const range=contentRange(headers['content-range']),length=Number(headers['content-length']);
   if(status!==206||!range||range.start!==next||range.end>plan.end||!Number.isSafeInteger(length)||length!==range.end-range.start+1)return false;
+  // Another address may label the same file differently; there the size and the bytes decide.
+  if(!same)return plan.total!==null&&range.total===plan.total;
   if(plan.validator){const current=String(headers.etag||headers['last-modified']||'');if(current&&current!==plan.validator)return false;}
   return true;
 }
+
+// Reads the first bytes of another address's answer and compares them with the last ones the viewer got.
+async function continuesWith(source,tail) {
+  if(!tail.length)return false;
+  let got=Buffer.alloc(0);
+  for(;;){
+    // Take whatever is there: asking for more than has arrived reports "readable" again at once, forever.
+    const chunk=source.read();
+    if(chunk){
+      got=Buffer.concat([got,chunk]);
+      if(got.length>=tail.length){ if(got.length>tail.length)source.unshift(got.subarray(tail.length)); return got.subarray(0,tail.length).equals(tail); }
+      continue;
+    }
+    if(source.destroyed||source.readableEnded)return false;
+    await new Promise(resolve=>{const done=()=>{for(const name of ['readable','end','error','close'])source.off(name,done);resolve()};for(const name of ['readable','end','error','close'])source.on(name,done)});
+  }
+}
+
+const pause=(ms,res)=>new Promise(resolve=>{const done=()=>{clearTimeout(timer);res.off('close',done);resolve()},timer=setTimeout(done,ms);res.once('close',done)});
 
 // stall is the idle-watchdog duration for this leg; a function so the caller can shorten it during the
 // reused-socket startup window and widen it once the stream has proven healthy.
@@ -330,7 +358,9 @@ function waitForDrain(res,source,stall) {
   });
 }
 
-async function pumpMedia(source,res,onBytes,stall,share=null) {
+// limits: what may hold bytes back (the node's own limit, this machine's cap). waiting: told whenever the
+// stream starts or stops waiting for something other than the origin.
+async function pumpMedia(source,res,onBytes,stall,limits=[],waiting=()=>{}) {
   let armed;
   // Re-arm only when the phase value actually changes (setTimeout on every chunk would be wasteful).
   const arm=()=>{ const v=typeof stall==='function'?stall():stall; if(v!==undefined&&v!==armed){armed=v;source?.socket?.setTimeout?.(v);} };
@@ -338,9 +368,15 @@ async function pumpMedia(source,res,onBytes,stall,share=null) {
   for await (const chunk of source) {
     if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});
     if(!chunk.length)continue;
-    if(share){for(let wait=share.take(chunk.length);wait&&!res.destroyed;wait=share.wait())await new Promise(resolve=>setTimeout(resolve,wait));if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});}
-    if(!res.write(chunk))await waitForDrain(res,source,stall);
-    onBytes(chunk.length);
+    let wait=0;for(const limit of limits)wait=Math.max(wait,limit.take(chunk.length));
+    if(wait){
+      // Held back by us: the origin is not the one being slow, so its watchdog rests.
+      waiting('cap');source?.socket?.setTimeout?.(0);armed=undefined;
+      while(wait&&!res.destroyed){await new Promise(resolve=>setTimeout(resolve,wait));wait=0;for(const limit of limits)wait=Math.max(wait,limit.wait());}
+      waiting('up');if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});
+    }
+    if(!res.write(chunk)){waiting('down');await waitForDrain(res,source,stall);waiting('up');}
+    onBytes(chunk.length,chunk);
     arm();
   }
 }
@@ -755,20 +791,23 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         if(share)res.once('close',()=>share.close());
         if(!playback&&looksLikeMedia(req.method,status,out))metricDone?.media?.();
         const sendHeaders=()=>{ res.writeHead(status,out);res.flushHeaders?.();if(status<400)metricDone?.firstByte?.(); };
+        const waiting=who=>metricDone?.waiting?.(who);
         const deliver=(...stages)=>{
           sendHeaders();
+          if(playback)res.on('drain',()=>waiting('up'));
+          const held=()=>{if(playback&&res.writableNeedDrain)waiting('down')};
           const done=err=>{ if(err&&!up.destroyed)up.destroy(); finishMetric(); };
           const tail=stages[stages.length-1];
           if(speed>0){
-            const counter=new ThrottleTransform(speed*1024*1024/8,bytes=>{if(!firstSent)firstChunk();streamed+=bytes;metricDone?.addBytes?.(bytes)});
-            if(share)pipeline(...stages,counter,new MachineThrottle(share),res,done);else pipeline(...stages,counter,res,done);
+            const counter=new ThrottleTransform(speed*1024*1024/8,bytes=>{if(!firstSent)firstChunk();streamed+=bytes;metricDone?.addBytes?.(bytes);held()},waiting);
+            if(share)pipeline(...stages,counter,new MachineThrottle(share,waiting),res,done);else pipeline(...stages,counter,res,done);
           }else{
             // No rate limit means no throttling transform. Count bytes off the last stage (what the
             // client actually receives) with a listener instead of parking a transform in the path.
             // Attach pipeline first: adding a data listener puts a pre-buffered IncomingMessage into
             // flowing mode, so the destination must already be subscribed before accounting begins.
-            if(share){const gate=new MachineThrottle(share);pipeline(...stages,gate,res,done);gate.on('data',chunk=>{if(!firstSent)firstChunk();streamed+=chunk.length;metricDone?.addBytes?.(chunk.length)});}
-            else{pipeline(...stages,res,done);tail.on('data',chunk=>{if(!firstSent)firstChunk();streamed+=chunk.length;metricDone?.addBytes?.(chunk.length)});}
+            if(share){const gate=new MachineThrottle(share,waiting);pipeline(...stages,gate,res,done);gate.on('data',chunk=>{if(!firstSent)firstChunk();streamed+=chunk.length;metricDone?.addBytes?.(chunk.length);held()});}
+            else{pipeline(...stages,res,done);tail.on('data',chunk=>{if(!firstSent)firstChunk();streamed+=chunk.length;metricDone?.addBytes?.(chunk.length);held()});}
           }
           if(playback)watchPipeline(stages[0]);
         };
@@ -786,20 +825,38 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
           },5_000);
           guard.unref?.();res.once('close',()=>clearInterval(guard));
         };
-        const openResume=(plan,next)=>new Promise((resolve,reject)=>{
-          const resumeHeaders={...requestHeaders,range:`bytes=${next}-${plan.end}`,connection:'close'};
-          delete resumeHeaders['if-none-match'];delete resumeHeaders['if-modified-since'];
-          if(plan.validator)resumeHeaders['if-range']=plan.validator;
-          const resumeOptions={...options,method:'GET',headers:resumeHeaders,agent:false};
-          if(secure){const sess=tlsSessions.get(tlsKey);if(sess)resumeOptions.session=sess;}
+        // Where the rest of the file can be read from when the current read breaks: the same address
+        // again; the node's own URL, when that address was a followed link that may have expired; then
+        // the node's other upstreams. All but the first must prove they serve the same file.
+        const resumeLines=[{target,node:targetValue,same:true}];
+        if(!continuation&&!vod){
+          if(follow)resumeLines.push({target:joinTarget(targetValue,found.rest,relaySearch),node:targetValue,same:false});
+          for(const other of configured)if(other!==targetValue)resumeLines.push({target:joinTarget(other,found.rest,relaySearch),node:other,same:false});
+        }
+        const openResume=(plan,next,line,tail,hops=0,at=line.target)=>new Promise((resolve,reject)=>{
+          const from=line.same?next:next-tail.length,https_=at.protocol==='https:',sessionKey=https_?tlsSessionKey(at):'';
+          const resumeHeaders={...(line.same?requestHeaders:originalHeaders),host:at.host,range:`bytes=${from}-${plan.end}`,connection:'close'};
+          if(!routeOrigins.has(at.origin)){ delete resumeHeaders.authorization; delete resumeHeaders.cookie; delete resumeHeaders['x-emby-token']; }
+          for(const name of ['if-none-match','if-modified-since','if-range'])delete resumeHeaders[name];
+          if(line.same&&plan.validator)resumeHeaders['if-range']=plan.validator;
+          const resumeOptions={...options,protocol:at.protocol,hostname:at.hostname,port:at.port,path:at.pathname+at.search,servername:at.hostname,method:'GET',headers:resumeHeaders,agent:false};
+          delete resumeOptions.session;
+          if(https_){const sess=tlsSessions.get(sessionKey);if(sess)resumeOptions.session=sess;}
           let settled=false,connectGuard,headerGuard;
           const fail=error=>{clearTimeout(connectGuard);clearTimeout(headerGuard);if(settled)return;settled=true;reject(error)};
-          const resumeReq=(target.protocol==='https:'?https:http).request(resumeOptions,resumeRes=>{
+          const rejected=()=>Object.assign(new Error('upstream rejected byte resume'),{code:'ERESUMEREJECTED'});
+          const resumeReq=(https_?https:http).request(resumeOptions,async resumeRes=>{
             clearTimeout(connectGuard);clearTimeout(headerGuard);
             const resumeStatus=resumeRes.statusCode||0,resumeHeadersOut=cleanResponseHeaders(resumeRes.headers);
-            if(!compatibleResume(resumeStatus,resumeHeadersOut,plan,next)){
-              resumeRes.destroy();return fail(Object.assign(new Error('upstream rejected byte resume'),{code:'ERESUMEREJECTED'}));
+            if(!line.same&&REDIRECT_STATUS.has(resumeStatus)&&resumeHeadersOut.location&&hops<MAX_MEDIA_FOLLOW_HOPS){
+              resumeRes.destroy();let to;try{to=new URL(resumeHeadersOut.location,at)}catch{return fail(rejected())}
+              if(!['http:','https:'].includes(to.protocol)||to.username||to.password)return fail(rejected());
+              settled=true;return resolve(openResume(plan,next,line,tail,hops+1,to));
             }
+            if(resumeStatus>=500||resumeStatus===429||resumeStatus===408){ resumeRes.destroy();return fail(new Error(`HTTP ${resumeStatus}`)); }
+            if(!compatibleResume(resumeStatus,resumeHeadersOut,plan,from,line.same)){ resumeRes.destroy();return fail(rejected()); }
+            if(!line.same&&!await continuesWith(resumeRes,tail)){ resumeRes.destroy();return fail(rejected()); }
+            if(settled)return;
             settled=true;activeUp=resumeReq;resolve(resumeRes);
           });
           activeUp=resumeReq;
@@ -808,8 +865,8 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
           connectGuard.unref?.();headerGuard.unref?.();
           resumeReq.on('socket',socket=>{
             socket.setNoDelay(true);socket.setKeepAlive(true,15_000);
-            if(secure&&socket.connecting)socket.on('session',session=>rememberTlsSession(tlsKey,session));
-            if(socket.connecting)socket.once(secure?'secureConnect':'connect',()=>clearTimeout(connectGuard));else clearTimeout(connectGuard);
+            if(https_&&socket.connecting)socket.on('session',session=>rememberTlsSession(sessionKey,session));
+            if(socket.connecting)socket.once(https_?'secureConnect':'connect',()=>clearTimeout(connectGuard));else clearTimeout(connectGuard);
           });
           resumeReq.setTimeout(MEDIA_STALL_TIMEOUT_MS,()=>resumeReq.destroy(timeoutError('resumed media stalled')));
           resumeReq.on('error',fail);resumeReq.end();
@@ -823,13 +880,19 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
           // openResume always dials a fresh clean socket, so resume legs keep the full stall timeout.
           const sourceReused=up.reusedSocket===true;
           const sourceStall=()=>(sourceReused&&streamed<MEDIA_STARTUP_BYTES)?MEDIA_REUSED_PROBATION_MS:MEDIA_STALL_TIMEOUT_MS;
-          const onBytes=bytes=>{if(!firstSent)firstChunk();streamed+=bytes;metricDone?.addBytes?.(bytes)};
+          const limits=[speed>0?new StreamPacer(speed*1024*1024/8):null,share].filter(Boolean);
+          // The end of what was sent, kept only where another address could have to continue from it.
+          const recent=[];let recentBytes=0;
+          const remember=chunk=>{recent.push(chunk);recentBytes+=chunk.length;while(recentBytes-recent[0].length>=RESUME_TAIL_BYTES)recentBytes-=recent.shift().length;};
+          const keepTail=resumeLines.length>1&&plan.total!==null;
+          if(!keepTail)resumeLines.length=1;
+          const onBytes=(bytes,chunk)=>{if(!firstSent)firstChunk();streamed+=bytes;if(keepTail)remember(chunk);metricDone?.addBytes?.(bytes)};
           const run=async()=>{
-            let current=source,isSource=true,retries=0,lastError=null,marker=streamed,totalResumes=0;
+            let current=source,isSource=true,retries=0,lastError=null,marker=streamed,totalResumes=0,misses=0,outageAt=0,line=0;
             const resumeTimes=[];
             while(!clientGone&&!res.destroyed&&streamed<plan.length){
               if(current){
-                try{await pumpMedia(current,res,onBytes,isSource?sourceStall:MEDIA_STALL_TIMEOUT_MS,share);lastError=null;}
+                try{await pumpMedia(current,res,onBytes,isSource?sourceStall:MEDIA_STALL_TIMEOUT_MS,limits,waiting);lastError=null;}
                 catch(error){lastError=error;}
                 current=null;isSource=false;
               }
@@ -844,9 +907,22 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
               // destroys the response so the player sees a real disconnect and reconnects, never a fake
               // completed end.
               if(retries>=MEDIA_RESUME_ATTEMPTS||totalResumes>=MEDIA_RESUME_TOTAL_CAP||resumeTimes.length>=MEDIA_RESUME_PER_MINUTE)break;
-              const next=plan.start+streamed;retries++;totalResumes++;resumeTimes.push(nowMs);relayCounters.resumeAttempts++;
-              try{current=await openResume(plan,next);okMark(route,targetValue);}
-              catch(error){lastError=error;}
+              const next=plan.start+streamed,at=resumeLines[line%resumeLines.length];relayCounters.resumeAttempts++;
+              try{
+                current=await openResume(plan,next,at,at.same?null:Buffer.concat(recent).subarray(-RESUME_TAIL_BYTES));
+                misses=0;outageAt=0;retries++;totalResumes++;resumeTimes.push(nowMs);
+                if(!at.same){relayCounters.lineSwitches++;markSuccess(route,at.node);}else okMark(route,targetValue);
+              }catch(error){
+                if(clientGone||res.destroyed)break;
+                lastError=error;
+                // A clear "no" (link expired, another file) will not change; anything else may recover.
+                if(error.code==='ERESUMEREJECTED'){resumeLines.splice(line%resumeLines.length,1);if(!resumeLines.length)break;line=0;continue;}
+                outageAt||=nowMs;misses++;line++;
+                if(misses%resumeLines.length)continue; // the other addresses first, then a pause
+                const wait=MEDIA_OUTAGE_BACKOFF_MS[Math.min(MEDIA_OUTAGE_BACKOFF_MS.length,Math.ceil(misses/resumeLines.length))-1];
+                if(Date.now()+wait-outageAt>MEDIA_OUTAGE_MS)break;
+                await pause(wait,res);
+              }
             }
             if(clientGone||res.destroyed){finishMetric();return;}
             if(streamed===plan.length){res.end();finishMetric();return;}
@@ -871,7 +947,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
           // body, so a bad response fails cleanly instead of stalling.
           deliver(...(gunzip?[upRes,gunzip,rewrite]:[upRes,rewrite]));
         } else {
-          const resumePlan=playback&&speed<=0?mediaResumePlan(req.method,status,out):null;
+          const resumePlan=playback?mediaResumePlan(req.method,status,out):null;
           if(resumePlan)deliverResumable(upRes,resumePlan);else deliver(upRes);
           const imageTtl=imageKey?imageCacheLifetime(status,out,req.headers,relaySearch):0;
           if(imageTtl>0){
