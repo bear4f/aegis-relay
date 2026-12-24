@@ -207,3 +207,20 @@ test('media on an unknown path starts the sampler and counts as a stream',()=>{
     assert.equal(m.liveView().active,1);assert.ok(m.liveView().totalMbps>12);d(200);assert.equal(m.liveView().active,0);
   }finally{end()}
 });
+
+test('a player that reads in bursts shows its average speed while it plays, and zero soon after it stops',()=>{
+  const MiB=1024*1024,fresh=()=>{let now=0;const metrics=new Metrics({data:{},save(){}},{clock:()=>now});return{metrics,route:{id:'b',alias:'b'},step:()=>{now+=1000;if(metrics.sampler)metrics.sample(1000);return metrics.liveView().totalMbps}}};
+  for(const pieces of [false,true]){
+    // 4 MiB every four seconds is 8.4 Mbps, on one open request or as a request each time
+    const {metrics,route,step}=fresh(),seen=[];let done=null,viewer={device:'tv',ip:'10.0.0.2'};
+    try{
+      for(let i=0;i<32;i++){
+        if(i%4===0){done||=metrics.begin(route,{playback:true,viewer});done.addBytes(4*MiB);if(pieces){done(206,0);done=null}}
+        seen.push(step());
+      }
+      assert.ok(seen.slice(9).every(v=>v>4&&v<14),`${pieces?'pieces':'one request'}: ${seen.join(' ')}`);
+      if(pieces){metrics.playbackStopped(route,viewer);assert.equal(metrics.liveView().totalMbps,0,'a reported stop counts at once')}
+      else{for(let i=0;i<4;i++)step();assert.equal(metrics.liveView().totalMbps,0,'silence longer than usual is a pause')}
+    }finally{clearInterval(metrics.sampler);clearTimeout(metrics.stopTimer);}
+  }
+});

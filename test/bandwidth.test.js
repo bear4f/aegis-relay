@@ -71,3 +71,27 @@ test('the machine cap and node priority travel in the signed node list only when
   assert.equal(capped.machineCapMbps,500);assert.equal(capped.priority,true);
   assert.equal(route.machineCapMbps,undefined,'the stored route is not modified');
 });
+
+test('a player that stops reading for a while gets its speed back when it reads again',()=>{
+  let now=0;const limiter=new MachineLimiter({now:()=>now});limiter.setCapMbps(80);
+  const cap=80*MiB/8,s=limiter.open(),tick=()=>{now+=500;limiter.reallocate(true)};limiter.stopTimer();
+  for(let i=0;i<20;i++)tick();
+  assert.ok(Math.abs(s.rate-cap)<1,`alone on the line it keeps all of it, not ${s.rate}`);
+  // Next to a viewer who takes everything: small while silent, a fair share within a second of asking.
+  const other=limiter.open();limiter.stopTimer();
+  for(let i=0;i<4;i++){other.moved=other.rate/2;tick()}
+  assert.ok(s.rate<cap*.05);s.take(256*1024);assert.ok(s.wait()>0&&s.wait()<=100,'waits in short slices');
+  other.moved=other.rate/2;tick();assert.ok(Math.abs(s.rate-cap/2)<1);now+=100;assert.equal(s.wait(),0);
+  s.close();other.close();limiter.stopTimer();
+});
+
+test('a capped stream recovers after the player buffer was full',{timeout:20000},async()=>{
+  const chunk=Buffer.alloc(64*1024,1),SIZE=4e9;
+  const upstream=http.createServer((q,s)=>{s.writeHead(200,{'content-type':'video/mp4','content-length':SIZE});s.on('error',()=>{});const pump=()=>{while(s.write(chunk));};s.on('drain',pump);pump();});
+  const up=await listen(upstream),store={data:{routes:[{id:'c',alias:'c',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${up}`],allowPrivate:true,machineCapMbps:80}]}};
+  const relay=http.createServer(makeProxyHandler(store,deriveKey('re'.padEnd(32,'x')),new Metrics({data:{},save(){}}))),port=await listen(relay),pause=ms=>new Promise(r=>setTimeout(r,ms));
+  let got=0,body;const req=http.get({hostname:'127.0.0.1',port,path:'/c/Videos/1/stream.mp4'},r=>{body=r;r.on('data',c=>got+=c.length)});req.on('error',()=>{});
+  try{await pause(1000);body.pause();await pause(4000);body.resume();await pause(1000);const from=got;await pause(2000);
+    assert.ok((got-from)/2>5*MiB,`only ${((got-from)/2/1024).toFixed(0)} KiB/s after the pause`);
+  }finally{req.destroy();await close(relay);await close(upstream)}
+});
