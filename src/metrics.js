@@ -1,5 +1,6 @@
 import { Transform } from 'node:stream';
 import { performance } from 'node:perf_hooks';
+import { roundRate } from './rate-history.js';
 
 const monthKey = () => new Date().toISOString().slice(0, 7);
 const dayKey = () => new Date().toISOString().slice(0, 10);
@@ -28,30 +29,32 @@ export function summarizeViewers(viewers, limit = 200) {
 // timer that only exists while bytes are moving, so the per-chunk streaming path gains nothing but a
 // plain addition.
 const TTFB_SAMPLES = 64, STREAM_SAMPLES = 32, STREAM_MIN_BYTES = 1024 * 1024, STREAM_MIN_MS = 1000, SAMPLE_MS = 1000, IDLE_MS = 5_000, STOP_GRACE_MS = 1200;
-const mbps = (bytes, ms) => ms > 0 ? Math.round(bytes * 8 / ms / 100) / 10 : 0; // bytes per ms -> Mbps, 0.1 precision
+const mbps = (bytes, ms) => ms > 0 ? roundRate(bytes * 8 / ms / 1000) : 0; // bytes per ms -> Mbps
 function percentile(values, p) {
   if (!values.length) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   return Math.round(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]);
 }
 function pushRing(list, value, cap) { list.push(value); if (list.length > cap) list.shift(); }
-function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], first: [], warm: [], currentMbps: 0, peakMbps: 0, peakAt: 0, pending: 0, samples: [], gap: 0, quiet: 0, steady: 0 }; }
+function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], first: [], warm: [], currentMbps: 0, peakMbps: 0, peakAt: 0, pending: 0, samples: [], gap: 0, quiet: 0, steady: 0, fresh: 0 }; }
 // Many players read in bursts: a few megabytes, then nothing for some seconds until their buffer has
 // room, often as a new request each time. Second by second that reads as a spike between zeros while
 // the film plays on. So the length of those silences is learned (`gap`), and while they keep to it the
 // live rate is the average over them. Steady streams have no gap and stay on the last second.
-const GAP_MAX = 10, STEADY_TICKS = 4;
+// A trickle below QUIET_MBPS (progress reports, a live socket) does not break such a silence.
+const GAP_MAX = 10, STEADY_TICKS = 4, QUIET_MBPS = 0.05;
 const learnGap = (perf, ticks) => { perf.gap = Math.min(GAP_MAX, Math.max(ticks, perf.gap - 1)); };
 function liveRate(perf) {
-  const last = perf.samples.at(-1) || 0;
-  if (last > 0) {
+  // Only samples since the last stop count, so a stopped film never lingers in an average.
+  const samples = perf.fresh > 0 ? perf.samples.slice(-perf.fresh) : [], last = samples.at(-1) || 0;
+  if (last >= QUIET_MBPS) {
     if (perf.quiet && perf.quiet <= GAP_MAX) learnGap(perf, perf.quiet);
     perf.steady = perf.quiet ? 1 : perf.steady + 1; perf.quiet = 0;
     if (perf.steady >= STEADY_TICKS) perf.gap = 0;
-  } else { if (perf.gap || perf.samples.some(v => v > 0)) perf.quiet++; perf.steady = 0; } // waiting for the first byte is no silence
+  } else { if (perf.gap || samples.some(v => v >= QUIET_MBPS)) perf.quiet++; perf.steady = 0; } // waiting for the first byte is no silence
   if (!perf.gap) return last;
-  if (perf.quiet > perf.gap + 1) { perf.gap = 0; return 0; }
-  const cycle = perf.gap + 1, list = perf.samples.slice(-cycle * 2);
+  if (perf.quiet > perf.gap + 1) { perf.gap = 0; return last; }
+  const cycle = perf.gap + 1, list = samples.slice(-cycle * 2);
   return list.reduce((a, b) => a + b, 0) / Math.max(cycle, list.length);
 }
 
@@ -105,7 +108,7 @@ export class Metrics {
   constructor(store,{clock=()=>performance.now()}={}) {
     this.clock=clock;
     this.store=store; this.active=new Map(); this.listeners=new Set(); this.tickListeners=new Set(); this.currentDay='';
-    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.inflight=new Set(); this.streams=new Map(); this.streamTotal=0; this.abandoned=[]; this.closedAt=new Map(); this.lastClose=0; this.stopTimer=null; this.tickNo=0;
+    this.perf=new Map(); this.totalPerf=newPerf(); this.sampler=null; this.holding=new Set(); this.inflight=new Set(); this.streams=new Map(); this.streamTotal=0; this.abandoned=[]; this.closedAt=new Map(); this.lastClose=0; this.zeroed=new Set(); this.stopTimer=null; this.tickNo=0;
     store.data.metrics ||= { startedAt:new Date().toISOString(), routes:{}, daily:{} };
     this.refreshDay();
   }
@@ -146,12 +149,12 @@ export class Metrics {
   }
   pruneViewers(s) { if (!s.viewers) return; const cutoff = Date.now() - VIEWER_TTL_MS; for (const k of Object.keys(s.viewers)) if ((s.viewers[k].lastSeen || 0) < cutoff) delete s.viewers[k]; }
   perfFor(id){let perf=this.perf.get(id);if(!perf){perf=newPerf();this.perf.set(id,perf);}return perf;}
-  // One tick per second while traffic flows: the bytes credited since the last tick are the live
+  // Everything sent to viewers counts, API answers and images included, so the sampler also starts
+  // with the first byte outside playback. One tick per second while traffic flows: the bytes credited since the last tick are the live
   // rate, and the peak is the best PEAK_WINDOW-second average. The timer stops once everything is idle.
   ensureSampler(){
     if(this.sampler)return;
-    // Bytes counted while no sampler ran (API traffic between plays) belong to no second; drop them.
-    for(const perf of [this.totalPerf,...this.perf.values()]){perf.pending=0;perf.samples=[];}
+    for(const perf of [this.totalPerf,...this.perf.values()]){perf.pending=0;perf.samples=[];perf.fresh=0;}
     // Divide by the time that really passed: a tick delayed by a busy event loop used to credit
     // several seconds of bytes to one second and report a peak far above the line's real speed.
     this.lastSampleAt=Date.now();
@@ -175,6 +178,7 @@ export class Metrics {
     // A request is idle once a whole IDLE_MS passes without a byte: a paused or stopped player that
     // still holds its socket open, as opposed to one that is actually streaming.
     for(const st of this.inflight){
+      if(st.playback)moving=true;
       const grew=st.written-st.seen;if(grew){st.seen=st.written;st.last=now;}
       // A stream retired by a stop report that keeps pulling, tick after tick and past anything the
       // buffers could still be soaking up, is being watched (another player behind the same address,
@@ -184,22 +188,22 @@ export class Metrics {
     }
     this.tickNo=(this.tickNo||0)+1;
     const tick=perf=>{
-      const busy=perf.pending>0;perf.samples.push(mbps(perf.pending,elapsedMs));perf.pending=0;
+      const busy=perf.pending>0;perf.samples.push(mbps(perf.pending,elapsedMs));perf.pending=0;perf.fresh++;
       if(perf.samples.length>SAMPLES_HOLD)perf.samples.shift();
-      perf.currentMbps=Math.round(liveRate(perf)*10)/10;
+      perf.currentMbps=roundRate(liveRate(perf));
       const peakAt=end=>{const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end);return Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;};
       // The peak looks PEAK_LAG seconds back: by then the responses of those seconds have been
       // measured and their provisional credit trued up, so a guess can never become the record.
       const end=perf.samples.length-PEAK_LAG;if(end>=2){const peak=peakAt(end);if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now-PEAK_LAG*SAMPLE_MS;}}
       return busy||perf.gap>0;
     };
-    for(const [id,perf] of this.perf){if(!routes[id]){this.perf.delete(id);continue;}if(tick(perf)||this.active.get(id))moving=true;}
+    for(const [id,perf] of this.perf){if(!routes[id]){this.perf.delete(id);continue;}if(tick(perf))moving=true;}
     if(tick(this.totalPerf))moving=true;
     this.zeroStopped();
     if(this.holding.size)moving=true;
     if(!moving){clearInterval(this.sampler);this.sampler=null;for(const perf of [this.totalPerf,...this.perf.values()]){
       for(let end=Math.max(2,perf.samples.length-PEAK_LAG+1);end<=perf.samples.length;end++){const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end),peak=Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now;}}
-      perf.currentMbps=0;perf.pending=0;perf.samples=[];perf.quiet=0;perf.steady=0;}}
+      perf.currentMbps=0;perf.pending=0;perf.samples=[];perf.quiet=0;perf.steady=0;perf.fresh=0;}}
     // Live-rate listeners hear every tick, including the last one that drops the rate to zero.
     for(const fn of this.tickListeners){try{fn()}catch{}}
   }
@@ -220,7 +224,7 @@ export class Metrics {
     // additions: Date construction, sorting and timer checks here noticeably reduce peak relay
     // throughput. refreshDay() is driven by begin()/snapshot(), so the dashboard still rolls the
     // UTC day while a long stream remains open without putting clock work in the hot loop.
-    const addBytes=bytes=>{const amount=Math.max(0,Number(bytes)||0);if(!amount)return;s.bytesOut+=amount;s.monthBytes+=amount;streamBytes+=amount;this.store.data.metrics.daily[this.currentDay]+=amount;
+    const addBytes=bytes=>{const amount=Math.max(0,Number(bytes)||0);if(!amount)return;if(!this.sampler)this.ensureSampler();s.bytesOut+=amount;s.monthBytes+=amount;streamBytes+=amount;this.store.data.metrics.daily[this.currentDay]+=amount;
       st.written+=amount;if(st.decided){st.credited+=amount;if(!st.stopped){perf.pending+=amount;total.pending+=amount;}}};
     let done=false,headersAt=0;
     const finish=(status=500,bytesOut=0,error=false)=>{
@@ -252,6 +256,9 @@ export class Metrics {
       for(const perf of [this.perfFor(id),this.totalPerf]){pushRing(perf.connect,Math.max(0,connect),TTFB_SAMPLES);pushRing(perf.wait,Math.max(0,wait),TTFB_SAMPLES);pushRing(perf.first,Math.max(0,first),TTFB_SAMPLES);pushRing(perf.warm,warm?1:0,TTFB_SAMPLES);}};
     return finish;
   }
+  // Bytes a live socket sends to the viewer: too few to matter as traffic, but not nothing.
+  tunnel(route){const s=this.route(route),perf=this.perfFor(route.id||route.alias);
+    return bytes=>{if(!this.sampler)this.ensureSampler();s.bytesOut+=bytes;s.monthBytes+=bytes;this.store.data.metrics.daily[this.currentDay]+=bytes;perf.pending+=bytes;this.totalPerf.pending+=bytes;};}
   snapshot(routes) {
     this.refreshDay();
     const {by}=this.connections();
@@ -259,7 +266,7 @@ export class Metrics {
     return { startedAt:this.store.data.metrics.startedAt, totalRequests:items.reduce((n,x)=>n+x.requests,0), totalBytes:items.reduce((n,x)=>n+x.bytesOut,0), active:items.reduce((n,x)=>n+x.active,0), running:routes.filter(r=>r.enabled).length, perf:perfView(this.totalPerf), nodes:items, inflight:this.inflightList(), daily:this.store.data.metrics.daily };
   }
   // Counters for a deleted node are dead weight in memory and in every encrypted store write.
-  drop(routeId){delete this.store.data.metrics.routes[routeId];this.active.delete(routeId);this.perf.delete(routeId)}
+  drop(routeId){delete this.store.data.metrics.routes[routeId];this.active.delete(routeId);this.perf.delete(routeId);this.zeroed.delete(routeId)}
   retainOnly(routeIds){const keep=new Set(routeIds);for(const id of Object.keys(this.store.data.metrics.routes))if(!keep.has(id))this.drop(id)}
   subscribe(fn){this.listeners.add(fn);return()=>this.listeners.delete(fn)}
   // In-flight requests split the way a viewer thinks of them: playback streams (and how many of those
@@ -272,10 +279,12 @@ export class Metrics {
   inflightList(limit=20,now=Date.now()){return[...this.inflight].sort((a,b)=>a.bornAt-b.bornAt).slice(0,limit).map(st=>({node:String(st.node),kind:st.stopped?'stopped':st.playback?'stream':'request',ageSec:Math.round((now-st.bornAt)/1000),idleSec:Math.round((now-st.last)/1000),bytes:st.written}));}
   // Out-of-band notice: a stream opened or closed, so the live view changed before the next tick.
   // A node, or the whole machine, with no playback stream open for STOP_GRACE_MS is not being watched:
-  // its live rate reads zero at once, whatever the last partial second held. True if anything changed.
+  // its live rate reads zero at once, whatever the last partial second held. Once per stop: what the
+  // machine sends after that (someone browsing the library) shows again. True if anything changed.
   zeroStopped(){const t=this.clock();let changed=false;
-    for(const [id,perf] of this.perf)if(!this.streams.get(id)&&this.closedAt.has(id)&&t-this.closedAt.get(id)>=STOP_GRACE_MS-50&&!perf.gap&&perf.currentMbps){perf.currentMbps=0;changed=true;}
-    if(!this.streamTotal&&this.lastClose&&t-this.lastClose>=STOP_GRACE_MS-50&&!this.totalPerf.gap&&this.totalPerf.currentMbps){this.totalPerf.currentMbps=0;changed=true;}
+    const zero=(key,perf)=>{if(this.zeroed.has(key))return;this.zeroed.add(key);perf.fresh=0;if(perf.currentMbps){perf.currentMbps=0;changed=true;}};
+    for(const [id,perf] of this.perf)if(!this.streams.get(id)&&this.closedAt.has(id)&&t-this.closedAt.get(id)>=STOP_GRACE_MS-50&&!perf.gap)zero(id,perf);
+    if(!this.streamTotal&&this.lastClose&&t-this.lastClose>=STOP_GRACE_MS-50&&!this.totalPerf.gap)zero('',this.totalPerf);
     return changed;}
   count(st){st.counted=true;
     // Reopened a few seconds after the last request closed, with no stop reported in between: the
@@ -293,9 +302,9 @@ export class Metrics {
       this.abandoned.splice(i,1);if(got>st.credited)st.settle(got,Math.min(SAMPLES_KEEP,(t-st.born)/1000));return;}}
   // A playback stream stops counting: its socket closed, or its player reported the stop.
   uncount(st){st.counted=false;const id=st.routeId,left=Math.max(0,(this.streams.get(id)||1)-1);this.streams.set(id,left);this.streamTotal=Math.max(0,this.streamTotal-1);
-    if(!left)this.closedAt.set(id,this.clock());
+    if(!left){this.closedAt.set(id,this.clock());this.zeroed.delete(id);}
     // Players that fetch chunk by chunk reopen within a fraction of a second; a real stop does not.
-    if(!this.streamTotal){this.lastClose=this.clock();clearTimeout(this.stopTimer);this.stopTimer=setTimeout(()=>{if(this.zeroStopped())this.pulse()},STOP_GRACE_MS);this.stopTimer.unref?.();}}
+    if(!this.streamTotal){this.lastClose=this.clock();this.zeroed.delete('');clearTimeout(this.stopTimer);this.stopTimer=setTimeout(()=>{if(this.zeroStopped())this.pulse()},STOP_GRACE_MS);this.stopTimer.unref?.();}}
   // The player said it stopped (Emby's Sessions/Playing/Stopped). Its open streams on this node stop
   // counting right away, matched by device id, or by address for streams that carry none. Streams
   // younger than two seconds are left alone: that is the next item already starting.
@@ -307,7 +316,7 @@ export class Metrics {
     if(this.zeroStoppedNow(id)||n)this.pulse();return n;}
   // After an explicit stop there is no chunk gap to wait out: zero the rates of what no longer plays.
   zeroStoppedNow(id){let changed=false;const perf=this.perf.get(id);
-    if(perf&&!this.streams.get(id)){perf.gap=0;this.closedAt.delete(id);}if(!this.streamTotal){this.totalPerf.gap=0;this.lastClose=0;}
+    if(perf&&!this.streams.get(id)){perf.gap=0;perf.fresh=0;this.closedAt.delete(id);}if(!this.streamTotal){this.totalPerf.gap=0;this.totalPerf.fresh=0;this.lastClose=0;}
     if(perf&&!this.streams.get(id)&&perf.currentMbps){perf.currentMbps=0;perf.pending=0;changed=true;}
     if(!this.streamTotal&&this.totalPerf.currentMbps){this.totalPerf.currentMbps=0;this.totalPerf.pending=0;changed=true;}return changed;}
   pulse(){for(const fn of this.tickListeners){try{fn()}catch{}}}

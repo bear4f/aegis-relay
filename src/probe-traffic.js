@@ -143,7 +143,7 @@ export class ProbeTraffic{
   mbps(id){const link=this.data?.machines[id];return link&&this.now()-this.at<=FRESH_MS?this.nodes.find(n=>n.id===link.node)?.mbps??null:null}
   reading(id){
     const link=this.data?.machines[id],node=link&&this.nodes.find(n=>n.id===link.node);if(!link)return null;
-    return{over:!!link.over,cut:link.cut,...(node?{used:node.used,limit:node.limit,base:node.base,cycle:node.cycle}:{used:null,limit:0,base:1024,cycle:true}),error:this.error||(this.at&&!node?'探针里找不到这台机器':node?.used===null?'探针还没有这台机器的数据':'')};
+    return{over:!!link.over,cut:link.cut,mbps:this.mbps(id),...(node?{used:node.used,limit:node.limit,base:node.base,cycle:node.cycle}:{used:null,limit:0,base:1024,cycle:true}),error:this.error||(this.at&&!node?'探针里找不到这台机器':node?.used===null?'探针还没有这台机器的数据':'')};
   }
   rows(nodes){
     const saved=this.data?.machines||{};

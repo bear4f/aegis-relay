@@ -952,7 +952,7 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
   };
 }
 
-export function handleUpgrade(req, socket, head, routeSource, key) {
+export function handleUpgrade(req, socket, head, routeSource, key, metrics=null) {
   const found=routeFor(req,routesFrom(routeSource),key); if(!found)return socket.destroy();
   const relaySearch=new URL(req.url,'http://relay.invalid').search;
   // A rewritten live socket (wss://…/.aegis-vod/<host>/…) tunnels straight to the declared stream
@@ -976,6 +976,7 @@ export function handleUpgrade(req, socket, head, routeSource, key) {
     s.on('error',()=>s.destroy());
     if(clientGone||socket.destroyed)return s.destroy();
     socket.write(`HTTP/1.1 101 Switching Protocols\r\n${Object.entries(r.headers).map(([k,v])=>`${k}: ${v}`).join('\r\n')}\r\n\r\n`);
+    const sent=metrics?.tunnel(found.route);if(sent){if(h.length)sent(h.length);s.on('data',chunk=>sent(chunk.length));}
     if(h.length)socket.write(h);if(head.length)s.write(head);
     s.pipe(socket);socket.pipe(s);
   });

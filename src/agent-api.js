@@ -1,3 +1,4 @@
+import { roundRate } from './rate-history.js';
 import crypto from 'node:crypto';
 import { b64u, isPrivateIP, randomToken, RateLimiter, requestIp, timingEqual } from './security.js';
 import { ensurePanelSigningIdentity } from './snapshot.js';
@@ -102,7 +103,7 @@ function canonicalQuery(url) {
   return entries.length?`${url.pathname}?${entries.map(([key,value])=>`${encode(key)}=${encode(value)}`).join('&')}`:url.pathname;
 }
 
-const rate=v=>{const n=Number(v);return Number.isFinite(n)&&n>=0&&n<1e6?Math.round(n*10)/10:0};
+const rate=v=>{const n=Number(v);return Number.isFinite(n)&&n>=0&&n<1e6?roundRate(n):0};
 const count=v=>{const n=Number(v);return Number.isSafeInteger(n)&&n>=0&&n<1e6?n:0};
 export function cleanLive(v){
   if(!v||typeof v!=='object'||Array.isArray(v))return null;const nodes=Array.isArray(v.nodes)?v.nodes.slice(0,200):[];

@@ -1,3 +1,4 @@
+import { roundRate } from './rate-history.js';
 const MAX_COUNTER=Number.MAX_SAFE_INTEGER;
 
 const counter=value=>{
@@ -5,8 +6,8 @@ const counter=value=>{
   return Number.isFinite(number)&&number>=0?Math.min(MAX_COUNTER,Math.floor(number)):0;
 };
 
-// Rates are Mbps with 0.1 precision; anything non-finite or absurd (>100 Gbps) reads as 0.
-const rate=value=>{const number=Number(value);return Number.isFinite(number)&&number>=0&&number<=100_000?Math.round(number*10)/10:0;};
+// Rates are Mbps; anything non-finite or absurd (>100 Gbps) reads as 0.
+const rate=value=>{const number=Number(value);return Number.isFinite(number)&&number>=0&&number<=100_000?roundRate(number):0;};
 const PERF_MS_CAP=600_000;
 function cleanPerf(item){
   return {
