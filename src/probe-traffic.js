@@ -39,7 +39,7 @@ function ask(origin,path,{token='',body=null,timeout=8000,allowPrivate=false}={}
   });
 }
 function refuse({status,json}){
-  if(status===401||json?.error&&json.success!==true)return fail('探针需要登录才能查看，请填写 API 密钥，或在探针里开启公开访问');
+  if(status===401||json?.error&&json.success!==true)return fail('探针需要登录才能查看。极简探针请打开公开页；Komari 和哪吒可以填写 API 密钥');
   if(status>=300&&status<400)return fail('探针地址会跳转，请填写跳转后的地址');
   if(status!==200)return fail(`探针返回 HTTP ${status}`);
   return null;
@@ -110,12 +110,12 @@ export function matchNode(name,nodes){
 export const cutBytes=(cut,node)=>!cut?0:cut.unit==='GB'?cut.value*node.base**3:node.limit*cut.value/100;
 
 export class ProbeTraffic{
-  constructor({store,fetch=fetchProbe,now=()=>Date.now()}){Object.assign(this,{store,fetch,now});this.nodes=[];this.at=0;this.error='';this.nextAt=0;this.polling=null}
+  constructor({store,fetch=fetchProbe,now=()=>Date.now()}){Object.assign(this,{store,fetch,now});this.onRead=null;this.nodes=[];this.at=0;this.error='';this.nextAt=0;this.polling=null}
   get data(){return this.store.data.probe||null}
   agents(){return this.store.data.agents.filter(a=>a.state!=='revoked')}
   poll(){
     if(!this.data||this.now()<this.nextAt)return Promise.resolve();
-    return this.polling??=this.read(this.data).finally(()=>{this.polling=null});
+    return this.polling??=this.read(this.data).finally(()=>{this.polling=null;try{this.onRead?.()}catch{}});
   }
   async read(data){
     try{const {nodes}=await this.fetch(data.url,{kind:data.kind,token:data.token});if(this.data!==data)return;this.accept(nodes)}

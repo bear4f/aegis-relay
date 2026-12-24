@@ -338,7 +338,9 @@ function renderFlow(machines){
 function paintAgentLive(){
   const machines=new Map((state.dashboard?.machines||[]).map(m=>[m.id,m])),now=Date.now();
   $$('#agent-grid .agent-card').forEach(card=>{
-    const m=machines.get(card.dataset.id),list=machineTrace.get(card.dataset.id)||[],live=card.querySelector('.agent-live');if(!live)return;
+    const m=machines.get(card.dataset.id),list=machineTrace.get(card.dataset.id)||[],plan=card.querySelector('.agent-traffic'),agent=plan&&m?.traffic&&state.agents.find(a=>a.id===m.id);
+    if(agent&&JSON.stringify(agent.traffic)!==JSON.stringify(m.traffic)){agent.traffic=m.traffic;plan.outerHTML=agentTraffic(agent)}
+    const live=card.querySelector('.agent-live');if(!live)return;
     const ok=m&&healthy(m)&&m.telemetry,span=Math.max(15000,now-(list[0]?.at||now)),top=Math.max(10,...list.map(s=>s.value))*1.15;
     figure(live.querySelector('strong'),ok?rateText(m.telemetry.perf?.currentMbps,true):'—');
     live.classList.toggle('quiet',!ok);write(live.querySelector('small'),ok?`${Number(m.telemetry.active)||0} 条播放连接`:'没有实时数据');

@@ -211,7 +211,7 @@ function dashboardSnapshot(){
   const {localSnapshot,machines:full}=machineTelemetryList();
   const combined=aggregateTelemetry(full.map(machine=>machine.telemetry));
   const agents=new Map(store.data.agents.map(a=>[a.id,a]));
-  const machines=full.map(m=>withLive({...m,telemetry:slimTelemetry(m.telemetry)},m.id===LOCAL_AGENT_ID?null:agents.get(m.id)));
+  const machines=full.map(m=>withLive({...m,traffic:probeTraffic.reading(m.id),telemetry:slimTelemetry(m.telemetry)},m.id===LOCAL_AGENT_ID?null:agents.get(m.id)));
   const nodes=withoutViewers(dashboardNodes(store.data.routes,localSnapshot.nodes,machines,r=>nodeChannels(full,r,false)));
   rateHistory.record(liveRate(machines,combined.perf?.currentMbps));
   return {...localSnapshot,rateHistory:rateHistory.list(),nodes,totalRequests:combined.totalRequests,totalBytes:combined.totalBytes,monthBytes:combined.monthBytes,playbackRequests:combined.playbackRequests,errors:combined.errors,active:combined.active,daily:combined.daily,perf:combined.perf,machines,onlineMachines:machines.filter(machine=>machine.status==='online'&&machine.proxyHealthy).length};
@@ -250,7 +250,7 @@ function pushRate(){clearTimeout(liveTimer);liveTimer=null;rateSentAt=Date.now()
 const DASHBOARD_GAP_MS=3000,RATE_GAP_MS=250;
 function scheduleDashboard(){if(dashboardTimer||!dashboardClients.size)return;dashboardTimer=setTimeout(pushDashboard,Math.max(0,DASHBOARD_GAP_MS-(Date.now()-dashboardSentAt)));dashboardTimer.unref?.();}
 function scheduleRate(){if(liveTimer||!dashboardClients.size)return;liveTimer=setTimeout(pushRate,Math.max(0,RATE_GAP_MS-(Date.now()-rateSentAt)));liveTimer.unref?.();}
-metrics.subscribe(scheduleDashboard);telemetryListeners.add(scheduleDashboard);rateListeners.add(scheduleRate);
+metrics.subscribe(scheduleDashboard);telemetryListeners.add(scheduleDashboard);rateListeners.add(scheduleRate);probeTraffic.onRead=scheduleDashboard;
 setInterval(()=>{if(dashboardClients.size)pushDashboard()},15000).unref?.();
 // Full per-node viewer roster (IP + device), merged and de-duplicated across every machine serving it.
 function accessSnapshot(){
