@@ -541,6 +541,7 @@ function externalRedirectPath(location, base) {
 
 function redirectSecret(route, appKey) {
   if(isRouteAuthKey(route.routeAuthKey))return Buffer.from(route.routeAuthKey,'base64url');
+  if(isRouteAuthKey(route.linkKey))return Buffer.from(route.linkKey,'base64url');
   if(Buffer.isBuffer(appKey)&&appKey.length===32)return appKey;
   throw new Error('redirect relay key unavailable');
 }
@@ -557,6 +558,12 @@ function sealRedirectTarget(route, target, appKey, playback) {
 }
 
 function openRedirectTarget(route, token, appKey) {
+  if(!route.linkKey)return unsealRedirectTarget(route,token,appKey);
+  // Links given out before the machine learned the shared key are still in players' hands.
+  try{return unsealRedirectTarget(route,token,appKey)}catch{return unsealRedirectTarget({...route,linkKey:''},token,appKey)}
+}
+
+function unsealRedirectTarget(route, token, appKey) {
   const payload=Buffer.from(String(token||''),'base64url');
   if(payload.length<29||payload.toString('base64url')!==token)throw new Error('invalid redirect relay token');
   const decipher=crypto.createDecipheriv('aes-256-gcm',redirectSecret(route,appKey),payload.subarray(0,12));

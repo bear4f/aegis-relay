@@ -129,7 +129,8 @@
         <div class="account-grid">
           <article class="panel panel-update"><div class="panel-head"><h3>面板更新</h3><span id="panel-update-state" class="pill"></span></div>
             <p class="muted" id="panel-update-hint">正在检查…</p>
-            <div class="channel-add" id="panel-update-form" hidden><input id="panel-update-password" type="password" autocomplete="current-password" placeholder="输入登录密码确认"><button id="panel-update-btn" class="btn primary" type="button">更新面板</button></div>
+            <p class="muted" id="rollout-hint" hidden></p>
+            <div id="panel-update-form" hidden><label>登录密码<input id="panel-update-password" type="password" autocomplete="current-password"></label><label class="switch-row"><span>接着更新全部代理机器<small>面板更新好以后，逐台更新落后的在线机器</small></span><input id="panel-update-machines" type="checkbox" checked></label><div class="update-actions"><button id="panel-update-check" class="btn ghost" type="button">检查新版本</button><button id="panel-update-btn" class="btn primary" type="button">更新</button></div></div>
           </article>
           <article class="panel"><div class="panel-head"><h3>修改密码</h3><span id="account-user" class="pill"></span></div>
             <div class="form-grid"><label class="full">当前密码<input id="pw-current" type="password" autocomplete="current-password"></label><label class="full">新密码<input id="pw-new" type="password" autocomplete="new-password" placeholder="至少 14 位"></label><label class="full">确认新密码<input id="pw-confirm" type="password" autocomplete="new-password"></label></div>
