@@ -338,7 +338,7 @@ async function pumpMedia(source,res,onBytes,stall,share=null) {
   for await (const chunk of source) {
     if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});
     if(!chunk.length)continue;
-    if(share){const wait=share.take(chunk.length);if(wait)await new Promise(resolve=>setTimeout(resolve,wait));if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});}
+    if(share){for(let wait=share.take(chunk.length);wait&&!res.destroyed;wait=share.wait())await new Promise(resolve=>setTimeout(resolve,wait));if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});}
     if(!res.write(chunk))await waitForDrain(res,source,stall);
     onBytes(chunk.length);
     arm();

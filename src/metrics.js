@@ -35,7 +35,26 @@ function percentile(values, p) {
   return Math.round(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]);
 }
 function pushRing(list, value, cap) { list.push(value); if (list.length > cap) list.shift(); }
-function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], first: [], warm: [], currentMbps: 0, peakMbps: 0, peakAt: 0, pending: 0, samples: [] }; }
+function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], first: [], warm: [], currentMbps: 0, peakMbps: 0, peakAt: 0, pending: 0, samples: [], gap: 0, quiet: 0, steady: 0 }; }
+// Many players read in bursts: a few megabytes, then nothing for some seconds until their buffer has
+// room, often as a new request each time. Second by second that reads as a spike between zeros while
+// the film plays on. So the length of those silences is learned (`gap`), and while they keep to it the
+// live rate is the average over them. Steady streams have no gap and stay on the last second.
+const GAP_MAX = 10, STEADY_TICKS = 4;
+const learnGap = (perf, ticks) => { perf.gap = Math.min(GAP_MAX, Math.max(ticks, perf.gap - 1)); };
+function liveRate(perf) {
+  const last = perf.samples.at(-1) || 0;
+  if (last > 0) {
+    if (perf.quiet && perf.quiet <= GAP_MAX) learnGap(perf, perf.quiet);
+    perf.steady = perf.quiet ? 1 : perf.steady + 1; perf.quiet = 0;
+    if (perf.steady >= STEADY_TICKS) perf.gap = 0;
+  } else { if (perf.gap || perf.samples.some(v => v > 0)) perf.quiet++; perf.steady = 0; } // waiting for the first byte is no silence
+  if (!perf.gap) return last;
+  if (perf.quiet > perf.gap + 1) { perf.gap = 0; return 0; }
+  const cycle = perf.gap + 1, list = perf.samples.slice(-cycle * 2);
+  return list.reduce((a, b) => a + b, 0) / Math.max(cycle, list.length);
+}
+
 // The live rate counts bytes the viewer actually receives, not bytes the relay hands to its socket.
 // When a response starts, the relay fills every buffer between it and the viewer (its own socket,
 // Nginx, the kernel) within milliseconds; that fill is the pipe's stock. It reaches the viewer only
@@ -49,7 +68,7 @@ function newPerf() { return { ttfb: [], streams: [], connect: [], wait: [], firs
 // later bytes count as written. The stock is credited if the response completes and dropped if it is
 // abandoned. Measured stocks teach the machine's pipe size, used for responses not yet measured.
 // Traffic totals always count every byte.
-const CURRENT_WINDOW = 1, PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024, MAX_PIPE_BYTES = 16 * 1024 * 1024, RESUME_WINDOW_MS = 15_000, REVIVE_TICKS = 5;
+const PEAK_WINDOW = 3, PEAK_LAG = 2, SAMPLES_KEEP = 8, SAMPLES_HOLD = 24, DECIDE_MS = 1200, MARK_AFTER_MS = 300, DEFAULT_PIPE_BYTES = 4 * 1024 * 1024, MAX_PIPE_BYTES = 16 * 1024 * 1024, RESUME_WINDOW_MS = 15_000, REVIVE_TICKS = 5;
 // Book `bytes` (negative takes back) over the last `seconds` of a perf. A response's provisional
 // credit lands in the seconds it was running, so its true-up re-levels those seconds: their total
 // plus the correction is shared evenly between them and the second now accumulating. That keeps a
@@ -166,15 +185,13 @@ export class Metrics {
     this.tickNo=(this.tickNo||0)+1;
     const tick=perf=>{
       const busy=perf.pending>0;perf.samples.push(mbps(perf.pending,elapsedMs));perf.pending=0;
-      if(perf.samples.length>SAMPLES_KEEP)perf.samples.shift();
-      // Like a server probe, the live rate is the last second as it was: it rises in the first second
-      // a player pulls and falls in the second it stops, bursts and all.
-      {const list=perf.samples.slice(-CURRENT_WINDOW);perf.currentMbps=Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;}
+      if(perf.samples.length>SAMPLES_HOLD)perf.samples.shift();
+      perf.currentMbps=Math.round(liveRate(perf)*10)/10;
       const peakAt=end=>{const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end);return Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;};
       // The peak looks PEAK_LAG seconds back: by then the responses of those seconds have been
       // measured and their provisional credit trued up, so a guess can never become the record.
       const end=perf.samples.length-PEAK_LAG;if(end>=2){const peak=peakAt(end);if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now-PEAK_LAG*SAMPLE_MS;}}
-      return busy;
+      return busy||perf.gap>0;
     };
     for(const [id,perf] of this.perf){if(!routes[id]){this.perf.delete(id);continue;}if(tick(perf)||this.active.get(id))moving=true;}
     if(tick(this.totalPerf))moving=true;
@@ -182,7 +199,7 @@ export class Metrics {
     if(this.holding.size)moving=true;
     if(!moving){clearInterval(this.sampler);this.sampler=null;for(const perf of [this.totalPerf,...this.perf.values()]){
       for(let end=Math.max(2,perf.samples.length-PEAK_LAG+1);end<=perf.samples.length;end++){const list=perf.samples.slice(Math.max(0,end-PEAK_WINDOW),end),peak=Math.round(list.reduce((a,b)=>a+b,0)/list.length*10)/10;if(peak>perf.peakMbps){perf.peakMbps=peak;perf.peakAt=now;}}
-      perf.currentMbps=0;perf.pending=0;perf.samples=[];}}
+      perf.currentMbps=0;perf.pending=0;perf.samples=[];perf.quiet=0;perf.steady=0;}}
     // Live-rate listeners hear every tick, including the last one that drops the rate to zero.
     for(const fn of this.tickListeners){try{fn()}catch{}}
   }
@@ -257,10 +274,15 @@ export class Metrics {
   // A node, or the whole machine, with no playback stream open for STOP_GRACE_MS is not being watched:
   // its live rate reads zero at once, whatever the last partial second held. True if anything changed.
   zeroStopped(){const t=this.clock();let changed=false;
-    for(const [id,perf] of this.perf)if(!this.streams.get(id)&&this.closedAt.has(id)&&t-this.closedAt.get(id)>=STOP_GRACE_MS-50&&perf.currentMbps){perf.currentMbps=0;changed=true;}
-    if(!this.streamTotal&&this.lastClose&&t-this.lastClose>=STOP_GRACE_MS-50&&this.totalPerf.currentMbps){this.totalPerf.currentMbps=0;changed=true;}
+    for(const [id,perf] of this.perf)if(!this.streams.get(id)&&this.closedAt.has(id)&&t-this.closedAt.get(id)>=STOP_GRACE_MS-50&&!perf.gap&&perf.currentMbps){perf.currentMbps=0;changed=true;}
+    if(!this.streamTotal&&this.lastClose&&t-this.lastClose>=STOP_GRACE_MS-50&&!this.totalPerf.gap&&this.totalPerf.currentMbps){this.totalPerf.currentMbps=0;changed=true;}
     return changed;}
-  count(st){st.counted=true;this.streams.set(st.routeId,(this.streams.get(st.routeId)||0)+1);this.streamTotal++;clearTimeout(this.stopTimer);}
+  count(st){st.counted=true;
+    // Reopened a few seconds after the last request closed, with no stop reported in between: the
+    // player reads piece by piece, and the silence just past is its rhythm.
+    const t=this.clock(),between=(open,closed,perf)=>{const s=(t-closed)/1000;if(!open&&closed&&s>=1&&s<=GAP_MAX)learnGap(perf,Math.ceil(s));};
+    between(this.streams.get(st.routeId),this.closedAt.get(st.routeId),this.perfFor(st.routeId));between(this.streamTotal,this.lastClose,this.totalPerf);
+    this.streams.set(st.routeId,(this.streams.get(st.routeId)||0)+1);this.streamTotal++;clearTimeout(this.stopTimer);}
   // Many players read a film as a run of requests, dropping each after a few megabytes and asking for
   // the next from where they got to. Where the next one starts says exactly how much of the dropped
   // one arrived, so whatever was held back as "still in the buffers" is credited up to that point.
@@ -281,9 +303,12 @@ export class Metrics {
     for(const st of this.inflight){if(!st.counted||st.routeId!==id||st.bornAt>born)continue;
       const same=viewer.device&&st.device?st.device===viewer.device:(!!viewer.ip&&st.ip===viewer.ip);
       if(!same)continue;st.stopped=true;st.stoppedAt=st.written;st.pulls=0;this.uncount(st);n++;}
-    if(n){this.zeroStoppedNow(id);this.pulse();}return n;}
+    // Between two pieces there is no stream to retire, yet the stop is just as real.
+    if(this.zeroStoppedNow(id)||n)this.pulse();return n;}
   // After an explicit stop there is no chunk gap to wait out: zero the rates of what no longer plays.
-  zeroStoppedNow(id){let changed=false;const perf=this.perf.get(id);if(perf&&!this.streams.get(id)&&perf.currentMbps){perf.currentMbps=0;perf.pending=0;changed=true;}
+  zeroStoppedNow(id){let changed=false;const perf=this.perf.get(id);
+    if(perf&&!this.streams.get(id)){perf.gap=0;this.closedAt.delete(id);}if(!this.streamTotal){this.totalPerf.gap=0;this.lastClose=0;}
+    if(perf&&!this.streams.get(id)&&perf.currentMbps){perf.currentMbps=0;perf.pending=0;changed=true;}
     if(!this.streamTotal&&this.totalPerf.currentMbps){this.totalPerf.currentMbps=0;this.totalPerf.pending=0;changed=true;}return changed;}
   pulse(){for(const fn of this.tickListeners){try{fn()}catch{}}}
   onTick(fn){this.tickListeners.add(fn);return()=>this.tickListeners.delete(fn)}
