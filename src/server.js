@@ -8,7 +8,7 @@ import { cleanAlias, deriveKey, hashPassword, newTotpSecret, randomToken, RateLi
 import { Store } from './store.js';
 import { dropRouteRuntime, getRuntimeStatus, handleUpgrade, makeProxyHandler, RELAY_SERVER_OPTIONS, validateUpstreamList } from './proxy.js';
 import { Metrics } from './metrics.js';
-import { createRateHistory, liveRate } from './rate-history.js';
+import { createRateHistory, liveRate, roundRate } from './rate-history.js';
 import { runtimeStats } from './runtime-stats.js';
 import { diagnoseRoute } from './diagnostics.js';
 import { Notifier } from './notifier.js';
@@ -231,14 +231,14 @@ function withLive(machine,agent){const live=newerLive(agent);if(!live||!machine.
 function liveRates(){
   const machinesOut={},nodesOut={};let total=0,active=0,idle=0,waiting=0;
   const add=(id,mbps,nodes,src)=>{const own={},links={},conns=Number(src?.active)||0,quiet=Number(src?.idle)||0,busy=Number(src?.waiting)||0;mbps=Number(mbps)||0;total+=mbps;active+=conns;idle+=quiet;waiting+=busy;
-    for(const n of nodes||[]){const v=Number(n.currentMbps)||0;own[n.id]=v;links[n.id]=Number(n.active)||0;nodesOut[n.id]=Math.round(((nodesOut[n.id]||0)+v)*10)/10;}
+    for(const n of nodes||[]){const v=Number(n.currentMbps)||0;own[n.id]=v;links[n.id]=Number(n.active)||0;nodesOut[n.id]=roundRate((nodesOut[n.id]||0)+v);}
     machinesOut[id]={mbps,active:conns,idle:quiet,waiting:busy,nodes:own,links};};
   const localRecord=store.data.agents.find(agent=>agent.id===LOCAL_AGENT_ID)||{id:LOCAL_AGENT_ID},local=agentView(localRecord);
   if(local.status==='online'&&local.proxyHealthy){const v=metrics.liveView();add(LOCAL_AGENT_ID,v.totalMbps,v.nodes,v);}
   for(const agent of store.data.agents){if(agent.id===LOCAL_AGENT_ID||remoteAgentStatus(agent)!=='online'||agent.proxyHealthy!==true)continue;
     const live=newerLive(agent);if(live)add(agent.id,live.totalMbps,live.nodes,live);
     else add(agent.id,Number(agent.telemetry?.perf?.currentMbps)||0,agent.telemetry?.nodes,agent.telemetry);}
-  total=Math.round(total*10)/10;rateHistory.record(total);
+  total=roundRate(total);rateHistory.record(total);
   return{at:Date.now(),total,active,idle,waiting,machines:machinesOut,nodes:nodesOut};
 }
 // Every open dashboard shares one build of each update instead of rebuilding it per connection.
@@ -476,7 +476,7 @@ const proxy=http.createServer(RELAY_SERVER_OPTIONS,(req,res)=>{
 proxy.requestTimeout=0;proxy.keepAliveTimeout=75_000;proxy.keepAliveTimeoutBuffer=5_000;proxy.headersTimeout=80_000;
 proxy.on('connection',socket=>{socket.setNoDelay(true);socket.setKeepAlive(true,15_000)});
 proxy.on('clientError',(err,socket)=>{if(!socket.destroyed)socket.destroy()});
-proxy.on('upgrade',(req,socket,head)=>{socket.on('error',()=>socket.destroy());try{if(splitDomains&&requestHostname(req)!==proxyHostname)return socket.destroy();handleUpgrade(req,socket,head,localAgent.routeSource,key)}catch(err){console.error('[aegis] upgrade error',err&&err.stack||err);socket.destroy()}});
+proxy.on('upgrade',(req,socket,head)=>{socket.on('error',()=>socket.destroy());try{if(splitDomains&&requestHostname(req)!==proxyHostname)return socket.destroy();handleUpgrade(req,socket,head,localAgent.routeSource,key,metrics)}catch(err){console.error('[aegis] upgrade error',err&&err.stack||err);socket.destroy()}});
 proxy.listen(cfg.proxyPort,cfg.proxyHost,()=>console.log(`AegisRelay proxy listening on ${cfg.proxyHost}:${cfg.proxyPort}`));
 process.on('uncaughtException',err=>console.error('[aegis] uncaught exception',err&&err.stack||err));
 process.on('unhandledRejection',err=>console.error('[aegis] unhandled rejection',err&&err.stack||err));

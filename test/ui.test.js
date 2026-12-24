@@ -32,7 +32,7 @@ test('the login page and shell stay a quiet tool UI without landing-page decorat
   assert.doesNotMatch(html,/class="section-intro"><div><h2>/);
   // the login is one plain card; no gradients anywhere in the stylesheet
   assert.match(html,/class="brand auth-brand"/);assert.doesNotMatch(css,/gradient\(/);
-  assert.match(css,/\.empty-state\{/);assert.match(css,/\.agent-card\[data-status="stale"\] \.node-card-head h3:before\{background:var\(--amber\)\}/)});
+  assert.match(css,/\.empty-state\{/);assert.match(css,/\.dot\.warn\{background:var\(--amber\)\}/)});
 test('the desktop node table keeps a bordered address field and a quiet sans path',()=>{const css=fs.readFileSync(new URL('../web/style.css',import.meta.url),'utf8');assert.match(css,/\.cell-addr\{[^}]*border:1px solid var\(--line\)[^}]*border-radius/);assert.doesNotMatch(css,/\.node-path\{[^}]*var\(--mono\)/);assert.match(css,/tbody tr:hover td\{background:var\(--surface-2\)\}/);// the compact density overrides that fought the refinement must be gone
   assert.doesNotMatch(css,/\.data-table td\{padding:10px 14px\}/)});
 test('the panel installer confirms via a menu on /dev/tty before making any changes',()=>{const bootstrap=fs.readFileSync(new URL('../scripts/bootstrap.sh',import.meta.url),'utf8');assert.match(bootstrap,/AegisRelay 面板安装/);assert.match(bootstrap,/1\) 确认，开始安装/);assert.match(bootstrap,/read -r AEGIS_CONFIRM < \/dev\/tty/);assert.match(bootstrap,/已取消，未做任何修改/);// the confirmation must sit before the apt install so a cancel changes nothing
@@ -90,17 +90,15 @@ test('agent cards can be renamed and reordered from the panel',()=>{const js=fs.
   assert.match(js,/class="agent-name"/);
   assert.match(js,/JSON\.stringify\(\{name,routeIds,bandwidthMbps\}\)/);
   assert.match(js,/机器名称不能为空/);
-  // the name is edited in place on the card title, not in a separate labelled row
-  assert.match(js,/<h3><label class="agent-name-wrap"[^>]*><input class="agent-name"/);
-  assert.doesNotMatch(js,/<label>机器名称/);
+  // a machine is one line that opens; its name is edited in the settings, next to the button that saves it
+  assert.match(js,/<label>机器名称<input class="agent-name"/);
   // reorder: drag the card by a handle, same interaction as the node table
   assert.match(js,/bindAgentDrag/);assert.match(js,/persistAgentOrder/);
   assert.match(js,/dragAgentId/);
   assert.doesNotMatch(js,/move-up|move-down/);
   assert.match(css,/\.agent-card\.dragging/);
   assert.match(css,/\.agent-card\.drop-above/);
-  // the status dot is drawn with h3:before, so the h3 must survive the inline input
-  assert.match(css,/\.agent-card \.node-card-head h3:before/);
+  assert.match(js,/class="agent-toggle" type="button" aria-expanded/);
   // server must accept and return the order, and list machines by it
   assert.match(server,/agent\.sortOrder=numeric\(b\.sortOrder,-10000,10000\)/);
   assert.match(server,/slimTelemetry\(v\.telemetry\)\}\}\)\.sort\(\(a,b\)=>a\.sortOrder-b\.sortOrder\)/);});
@@ -257,4 +255,12 @@ test('shared domain settings keep the token write-only and show who takes new vi
   const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
   assert.match(html,/id="shared-token" type="password"/);assert.match(html,/id="shared-panels"/);assert.match(js,/function openAddressMenu/);assert.match(html,/id="channel-base"[^>]*hidden/);
   assert.match(js,/function renderShared/);assert.match(js,/setValue\('#shared-token',''\)/);assert.match(js,/新观众走这台/);
+});
+
+test('the overview names what needs attention, lists stay short, and phones see the traffic',()=>{const html=fs.readFileSync(new URL('../web/index.html',import.meta.url),'utf8'),js=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8'),css=fs.readFileSync(new URL('../web/style.css',import.meta.url),'utf8');
+  assert.match(html,/id="alerts"[^>]*hidden/);assert.match(js,/function dashboardAlerts\(/);assert.match(js,/openMachine\(list\[i\]\.id\)/);
+  assert.match(html,/<th>节点<\/th><th>速率<\/th><th>本月流量<\/th>/);assert.match(js,/option\('show-address'/);
+  assert.match(js,/class="agent-body"\$\{openAgents\.has\(a\.id\)\?'':' hidden'\}/);
+  assert.match(css,/\.traffic-sheet tr\.open td\[data-l\]\{display:block\}/);
+  const rateText=eval(js.match(/const rateText=(.*);\n/)[1]);assert.deepEqual([0,.0003,.016,.2912,.9999,12.34,250,1500].map(v=>rateText(v,true)),['0 Mbps','0.3 Kbps','16 Kbps','291 Kbps','1.0 Mbps','12.3 Mbps','250 Mbps','1.50 Gbps']);
 });
