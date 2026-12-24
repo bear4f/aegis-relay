@@ -46,7 +46,8 @@ function normalizeNode(route) {
   const id=String(route.id||'').trim(),alias=String(route.alias||'').trim();
   if(!id||!alias)throw new Error('snapshot nodes require id and alias');
   const mode=route.accessMode==='alias_only'?'alias_only':'key';
-  let access={mode};
+  // A node without an access key still needs a secret its machines share (see linkKeyFor).
+  let access={mode,...(mode==='alias_only'&&isRouteAuthKey(route.linkKey)?{linkKey:route.linkKey}:{})};
   if(mode==='key'){
     if(route.authMigrationRequired===true)throw new Error(`node ${alias} requires an access-key rotation before agent deployment`);
     if(route.authVersion!==ROUTE_AUTH_VERSION||!isRouteAuthKey(route.routeAuthKey)||typeof route.keyDigest!=='string'||!route.keyDigest)throw new Error(`node ${alias} has incomplete route authentication`);
@@ -146,10 +147,18 @@ export function compileDesiredSnapshot({nodes,previousState=null,signingIdentity
   return {snapshot,state:Object.freeze({revision,contentHash,snapshotHash:snapshot.hash,keyId:signingIdentity.keyId})};
 }
 
+// The relay seals redirected video addresses into its own links. Nodes with an access key seal them
+// with that node's key, which every machine serving it holds. Nodes without one used each machine's
+// private key, so a link handed out by one machine was dead on the next when a shared domain moved.
+// Derived, not stored: the same node gives the same key on every machine and after every restart.
+function linkKeyFor(routeId,signingIdentity){
+  return b64u(crypto.createHmac('sha256',Buffer.from(signingIdentity.privateKey,'base64url')).update(`AegisRelay:link-key:v1:${routeId}`).digest());
+}
+
 export function compileAgentDesiredSnapshot({data,agentId,previousState=null,signingIdentity}) {
   if(!data||typeof data!=='object')throw new Error('agent snapshot requires store data');
   if(!String(agentId||'').trim())throw new Error('agent snapshot requires agentId');
-  return compileDesiredSnapshot({nodes:routesForAgent(data,agentId),previousState,signingIdentity});
+  return compileDesiredSnapshot({nodes:routesForAgent(data,agentId).map(route=>route.accessMode==='alias_only'?{...route,linkKey:linkKeyFor(route.id,signingIdentity)}:route),previousState,signingIdentity});
 }
 
 export function verifySnapshot(snapshot, signingIdentity, {currentRevision=0,currentHash=null}={}) {
