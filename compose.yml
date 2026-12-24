@@ -25,7 +25,8 @@ services:
       NODE_OPTIONS: --max-old-space-size=256
     tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9080/'+process.env.ADMIN_PATH+'/api/status').then(r=>{if(!r.ok)process.exit(1)})"]
+      # wget ships with the image; starting node for every check costs ~20x the CPU.
+      test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null \"http://127.0.0.1:9080/$$ADMIN_PATH/api/status\""]
       interval: 30s
       timeout: 5s
       retries: 3

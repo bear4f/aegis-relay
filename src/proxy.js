@@ -1,174 +1,42 @@
+import dnsPromises from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
-import crypto from 'node:crypto';
-import zlib from 'node:zlib';
-import { pipeline, Transform } from 'node:stream';
-import { StringDecoder } from 'node:string_decoder';
-import dnsPromises from 'node:dns/promises';
-import { isPrivateIP } from './security.js';
-import { isRouteAuthKey, matchRouteChannel, verifyRouteToken } from './route-auth.js';
-import { ThrottleTransform } from './metrics.js';
-import { MachineThrottle, StreamPacer, machineLimiter } from './bandwidth.js';
 import { performance } from 'node:perf_hooks';
+import { pipeline } from 'node:stream';
+import { MachineThrottle, StreamPacer, machineLimiter } from './bandwidth.js';
 import { collectImage, imageCacheKey, imageCacheLifetime, serveCachedImage, sharedImageCache } from './image-cache.js';
 import { guardedLookup } from './lookup.js';
+import { MEDIA_STALL_TIMEOUT_MS, MEDIA_DRAIN_TIMEOUT_MS, MEDIA_RESUME_ATTEMPTS, MEDIA_RESUME_PROGRESS_BYTES, MEDIA_RESUME_PER_MINUTE, MEDIA_RESUME_TOTAL_CAP, MEDIA_OUTAGE_BACKOFF_MS, MEDIA_OUTAGE_MS, RESUME_TAIL_BYTES, mediaResumePlan, compatibleResume, continuesWith, pause, pumpMedia } from './media-resume.js';
+import { ThrottleTransform } from './metrics.js';
+import { externalRedirectPath, continuationTarget, publicRelayLocation, publicRequestContext } from './redirect-relay.js';
+import { matchRouteChannel } from './route-auth.js';
+import { isPrivateIP } from './security.js';
+import { streamRewriteDomains, vodTarget, buildStreamRewriter, shouldRewriteStreamBody, StreamRewrite, decompressor } from './stream-rewrite.js';
+import { RELAY_HIGH_WATER_MARK, httpAgent, httpsAgent, httpMediaAgent, httpsMediaAgent, relayCounters, tlsSessions, tlsSessionKey, rememberTlsSession, warmState, warmMediaSocket, trackActiveStream } from './upstream-pool.js';
+import { firstForwarded, hasViewerIdentity, accessInfoFrom } from './viewer-info.js';
+export { RELAY_HIGH_WATER_MARK, RELAY_SERVER_OPTIONS, clearTlsSessions, relayCounters } from './upstream-pool.js';
+export { shouldRewriteStreamBody } from './stream-rewrite.js';
 
 const HOP = new Set(['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade']);
 const RETRY_STATUS = new Set([502, 503, 504]);
-const RELAY_REDIRECT_SEGMENT = '.aegis-relay';
 // A playback redirect (Emby -> CDN / cloud-drive link) is followed inside the relay instead of being
 // bounced back to the player: the player would only come straight back to this relay with the sealed
 // URL, so following here saves one full client<->relay round trip on every start and seek. Bounded,
 // and any failure falls back to the old bounce so the outcome is never worse than before.
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const MAX_MEDIA_FOLLOW_HOPS = 5;
-// Front/back-split Emby servers hand the client a stream URL on a *different* domain than the one it
-// logged in through. We rewrite those absolute URLs in text/API responses to route through this
-// relay under a dedicated path so the client never leaves our domain, and proxy the path back to the
-// real stream domain. Only operator-declared stream hosts are ever reachable through it (SSRF guard).
-const RELAY_VOD_SEGMENT = '.aegis-vod';
 const runtime = new Map();
-// A larger socket backpressure window avoids repeatedly stopping the zero-copy pipeline after only
-// a few small chunks on high-bandwidth/high-latency routes. It is a threshold (allocated on demand),
-// not a per-connection reservation, and stays deliberately bounded for small VPSes.
-export const RELAY_HIGH_WATER_MARK=256*1024;
-export const RELAY_SERVER_OPTIONS=Object.freeze({highWaterMark:RELAY_HIGH_WATER_MARK,noDelay:true,keepAlive:true,keepAliveInitialDelay:15_000});
-// Two warm pools, so playback and control never poison each other's sockets. API/control traffic is
-// short and bursty; media bodies, HLS segments and Range seeks are long. Fresh sockets are murder on
-// startup and seek latency because every one repays TCP slow-start from a tiny congestion window
-// ("shows a few dozen KiB and can't ramp up"), so media keeps its own keep-alive pool to stay warm.
-// The invisible byte-resume net below opens a one-shot socket the moment a reused connection stalls,
-// so the specific frontends/CDNs that deliver only a few KiB on a re-used socket still recover cleanly
-// — pooling gives the fast warm-window path without ever trapping playback on a misbehaving origin.
-const API_AGENT_OPTIONS = { keepAlive:true, keepAliveMsecs:15_000, maxSockets:512, maxFreeSockets:64, maxTotalSockets:1024, timeout:75_000, scheduling:'lifo', highWaterMark:RELAY_HIGH_WATER_MARK };
-const MEDIA_AGENT_OPTIONS = { keepAlive:true, keepAliveMsecs:30_000, maxSockets:256, maxFreeSockets:48, maxTotalSockets:512, timeout:75_000, scheduling:'lifo', highWaterMark:RELAY_HIGH_WATER_MARK };
-const httpAgent = new http.Agent(API_AGENT_OPTIONS);
-const httpsAgent = new https.Agent(API_AGENT_OPTIONS);
-const httpMediaAgent = new http.Agent(MEDIA_AGENT_OPTIONS);
-const httpsMediaAgent = new https.Agent(MEDIA_AGENT_OPTIONS);
-// Plain integer counters, read with every heartbeat so a slow start or a stall can be traced to its
-// cause (stale pooled sockets, resumes, breaker trips, stuck clients) instead of guessed at.
-export const relayCounters={probationHeaders:0,staleRetries:0,sameRetries:0,resumeAttempts:0,lineSwitches:0,resumeExhausted:0,pipelineStalls:0,drainTimeouts:0,circuitOpens:0};
 const poolCount=table=>Object.values(table||{}).reduce((n,list)=>n+(list?.length||0),0);
 const poolStats=(...agents)=>({active:agents.reduce((n,a)=>n+poolCount(a.sockets),0),free:agents.reduce((n,a)=>n+poolCount(a.freeSockets),0),queued:agents.reduce((n,a)=>n+poolCount(a.requests),0)});
 export function dataPlaneStats(){
   let warmActive=0;for(const state of warmState.values())warmActive+=state.active;
   return {api:poolStats(httpAgent,httpsAgent),media:poolStats(httpMediaAgent,httpsMediaAgent),...relayCounters,runtimeKeys:runtime.size,warmOrigins:warmState.size,warmActive};
 }
-// Clean media sockets still resume the cached TLS session, avoiding a full handshake without
-// reintroducing unsafe HTTP connection reuse. API traffic and every completed HTTPS media request
-// feed this cache.
-const TLS_SESSION_MAX=1024;
-const tlsSessions=new Map();
-function tlsSessionKey(target){ return `${target.hostname}\0${target.port||'443'}`; }
-function rememberTlsSession(key,session){ if(!key||!session)return; tlsSessions.delete(key); tlsSessions.set(key,session); if(tlsSessions.size>TLS_SESSION_MAX)tlsSessions.delete(tlsSessions.keys().next().value); }
-export function clearTlsSessions(){ tlsSessions.clear(); }
 export function clearImageCache(){ sharedImageCache.clear(); }
-// Warm spares: keep idle, already-handshaken sockets ready in the media pool per upstream origin.
-// Without them the media pool is empty at the two moments latency matters most: pressing play
-// (browsing only ever warmed the separate API pool) and seeking (the player aborts the old request,
-// which destroys its socket). Both then paid a full TCP + TLS handshake — two extra round trips,
-// ~250ms on a cross-region line — before the first byte. A PlaybackInfo call announces an imminent
-// stream, so two spares are opened (the stream, plus the follow-up range request players make right
-// after starting, e.g. for an MP4 index stored at the end of the file); whenever a stream takes the
-// pool's last idle socket, one more is opened for the seek that follows. Spares are a tiny anonymous
-// GET of the public server-info endpoint, never carry credentials, are bounded by what is already
-// idle or in flight, back off when the upstream refuses them, and idle out with the pool's timeout.
-const WARM_TIMEOUT_MS=10_000,WARM_FAIL_BACKOFF_MS=30_000,WARM_STATE_MAX=256,WARM_MAX_SPARES=2;
-const warmState=new Map();
-function poolName(agent,options){
-  // Mirror ClientRequest's normalisation so this is the exact key the pool files the socket under.
-  return agent.getName({...options,host:options.hostname,port:options.port||(options.protocol==='https:'?443:80)});
-}
-function warmEntry(name){
-  let state=warmState.get(name);
-  if(!state){
-    state={inflight:0,failedAt:0,active:0,args:null};warmState.set(name,state);
-    // Never evict an origin that is streaming right now; its refresh would silently stop.
-    if(warmState.size>WARM_STATE_MAX)for(const [key,value] of warmState)if(!value.active&&!value.inflight&&key!==name){warmState.delete(key);break;}
-  }
-  return state;
-}
-function warmMediaSocket(options,basePath,userAgent,want=1,refresh=false){
-  const agent=options.agent;
-  if(!agent||typeof agent.getName!=='function')return 0;
-  let name;try{name=poolName(agent,options)}catch{return 0}
-  const state=warmEntry(name);
-  if(state.failedAt&&Date.now()-state.failedAt<WARM_FAIL_BACKOFF_MS)return 0;
-  const idle=agent.freeSockets?.[name]?.length||0;
-  // A refresh sends one request whatever is idle: it rides the idle spare (resetting the upstream's
-  // keep-alive timer) or, if the upstream already closed it, dials a replacement.
-  const open=refresh?(state.inflight?0:1):Math.max(0,Math.min(WARM_MAX_SPARES,want)-idle-state.inflight);
-  const headers={host:options.headers?.host||options.hostname,accept:'application/json',connection:'keep-alive'};
-  if(userAgent)headers['user-agent']=userAgent;
-  for(let i=0;i<open;i++){
-    state.inflight++;
-    let settled=false;
-    const settle=failed=>{if(settled)return;settled=true;state.inflight=Math.max(0,state.inflight-1);if(failed)state.failedAt=Date.now();};
-    const req=(options.protocol==='https:'?https:http).request({...options,method:'GET',path:`${basePath.replace(/\/+$/,'')}/System/Info/Public`,headers},res=>{
-      res.on('end',()=>settle(false));res.on('error',()=>settle(true));res.on('aborted',()=>settle(true));res.resume();
-    });
-    req.setTimeout(WARM_TIMEOUT_MS,()=>req.destroy());
-    req.on('error',()=>settle(true));req.on('close',()=>settle(false));
-    req.end();
-  }
-  return open;
-}
-// Upstreams close idle keep-alive sockets after a while (nginx 75s, many fronts far less), so a spare
-// opened at play-start is long gone when the viewer drags the progress bar twenty minutes in — and
-// that seek starts cold again. While a stream is open on an origin, one spare is refreshed every
-// WARM_REFRESH_MS. It costs one tiny request per actively streaming origin and stops by itself once
-// the last stream on that origin closes.
-const WARM_REFRESH_MS=15_000;
-let warmRefreshTimer=null;
-function refreshActiveSpares(){
-  let any=false;
-  for(const state of warmState.values()){
-    if(state.active<=0||!state.args)continue;
-    any=true;const {options,basePath,userAgent}=state.args;
-    warmMediaSocket(options,basePath,userAgent,1,true);
-  }
-  if(!any){clearInterval(warmRefreshTimer);warmRefreshTimer=null;}
-}
-function trackActiveStream(options,basePath,userAgent){
-  const agent=options.agent;
-  if(!agent||typeof agent.getName!=='function')return ()=>{};
-  let name;try{name=poolName(agent,options)}catch{return ()=>{}}
-  const state=warmEntry(name);
-  // Keep only what a warm request needs: never the viewer's credential-bearing headers.
-  state.args={options:{...options,headers:{host:options.headers?.host||options.hostname}},basePath,userAgent};
-  state.active++;
-  if(!warmRefreshTimer){warmRefreshTimer=setInterval(refreshActiveSpares,WARM_REFRESH_MS);warmRefreshTimer.unref?.();}
-  let released=false;
-  return ()=>{if(released)return;released=true;state.active=Math.max(0,state.active-1);};
-}
-// Who is using a node — for the operator to spot a relay that has been redistributed. The real client
-// IP comes from the X-Real-IP the fronting Nginx sets (the relay strips it before going upstream, so
-// the upstream never sees it); the device fields come from the Emby headers / auth line / query.
-const clipText=(v,n=80)=>String(v||'').replace(/[\r\n\0]/g,'').trim().slice(0,n);
-const firstForwarded=v=>String(v||'').split(',')[0].trim();
-function hasViewerIdentity(req,incoming){ const h=req.headers,q=incoming.searchParams; return !!(h['x-emby-authorization']||h['x-emby-token']||h.authorization||q.get('api_key')||q.get('X-Emby-Token')||q.get('X-MediaBrowser-Token')); }
-function accessInfoFrom(req,incoming){
-  const h=req.headers;
-  const ip=firstForwarded(h['x-real-ip'])||firstForwarded(h['x-forwarded-for'])||String(req.socket?.remoteAddress||'').replace(/^::ffff:/,'');
-  if(!ip)return null;
-  const auth=String(h['x-emby-authorization']||h.authorization||''),q=incoming.searchParams;
-  const field=re=>{const m=auth.match(re);return m?m[1]:'';};
-  return { ip:clipText(ip,45),
-    deviceName:clipText(h['x-emby-device-name']||field(/Device="([^"]*)"/i)||q.get('X-Emby-Device-Name')||''),
-    client:clipText(h['x-emby-client']||field(/Client="([^"]*)"/i)||q.get('X-Emby-Client')||''),
-    deviceId:clipText(h['x-emby-device-id']||field(/DeviceId="([^"]*)"/i)||q.get('X-Emby-Device-Id')||q.get('DeviceId')||''),
-    ua:clipText(h['user-agent']||'',160) };
-}
 const CONNECT_TIMEOUT_MS=10_000;
 const RESPONSE_HEADER_TIMEOUT_MS=60_000;
 const FAILOVER_HEADER_TIMEOUT_MS=15_000;
 const PLAYBACK_HEADER_TIMEOUT_MS=45_000;
-// Byte-addressable media can be resumed safely. Do not leave the player frozen for the previous
-// 30-second window after an origin has stopped producing bytes — but on-the-fly transcode legitimately
-// pauses for several seconds while it renders ahead, so the watchdog must be slower than a transcode
-// gap or it churns needless reconnects mid-play.
-const MEDIA_STALL_TIMEOUT_MS=15_000;
 const MEDIA_RESUME_HEADER_TIMEOUT_MS=8_000;
 // A *reused* pooled media socket is on probation: if a warm connection stalls before headers, or
 // dribbles only a few KiB before the stream has ramped up, that is the "delivers a handful of KiB then
@@ -180,33 +48,12 @@ const MEDIA_REUSED_PROBATION_MS=8_000;
 // half-dead reused sockets; without a leash they waited the full 60s header window, then 502.
 // Longer than the media leash, since a cold library query can legitimately take several seconds.
 const API_REUSED_PROBATION_MS=10_000;
-// A viewer that stops reading (paused, half-open connection) holds an upstream socket and a pool slot.
-// Bound that wait; the player simply reconnects when it resumes.
-const MEDIA_DRAIN_TIMEOUT_MS=300_000;
 // Responses that cannot be byte-resumed (chunked transcode, throttled nodes) had only the one-hour idle
 // timeout: an origin that went silent froze the player for that long.
 const MEDIA_PIPELINE_STALL_MS=90_000;
 // The first slice of a body is the ramp-up window where "only a few dozen KiB then it won't speed up"
 // shows itself; past it a reused socket has proven healthy and reverts to the normal stall timeout.
 const MEDIA_STARTUP_BYTES=512*1024;
-// Consecutive resume attempts allowed *without meaningful forward progress*. The budget is refunded
-// only after the stream advances at least MEDIA_RESUME_PROGRESS_BYTES (see deliverResumable), so a long
-// movie tolerates unlimited real hiccups while an origin that trickles a few bytes per socket cannot
-// spin the resume loop forever.
-const MEDIA_RESUME_ATTEMPTS=3;
-const MEDIA_RESUME_PROGRESS_BYTES=512*1024;
-// Absolute safety rails independent of progress, all scoped to a single client playback request: bound
-// the resume frequency and the lifetime total so even an origin advancing >512 KiB each time cannot
-// reopen sockets without limit.
-const MEDIA_RESUME_PER_MINUTE=8;
-const MEDIA_RESUME_TOTAL_CAP=48;
-// An origin that cannot be reached at all (restarting, a dropped route) is asked again after these
-// pauses for up to MEDIA_OUTAGE_MS, which a player's own buffer usually covers. Trying three times
-// within a few milliseconds, as before, ended the film for a two-second restart.
-const MEDIA_OUTAGE_BACKOFF_MS=[500,1000,2000,4000];
-const MEDIA_OUTAGE_MS=25_000;
-// How much of what was already sent is compared before another address continues the same file.
-const RESUME_TAIL_BYTES=64*1024;
 // Quick re-tries of a lone upstream that answered 502/503/504 or refused/reset a connection, before
 // any byte reached the client. Kept short: a genuinely dead upstream must still fail fast.
 const SAME_UPSTREAM_RETRIES=2;
@@ -289,97 +136,6 @@ function isPlaybackPath(pathname) {
   return /\/(?:emby\/)?(?:Videos|Audio|LiveTV)\//i.test(pathname) || /\/Items\/[^/]+\/Download/i.test(pathname);
 }
 
-function contentRange(value) {
-  const match=/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(String(value||'').trim());
-  if(!match)return null;
-  const start=Number(match[1]),end=Number(match[2]),total=match[3]==='*'?null:Number(match[3]);
-  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<start||total!==null&&(!Number.isSafeInteger(total)||total<=end))return null;
-  return {start,end,total};
-}
-
-// A response can be resumed invisibly only when its exact remaining byte interval is known. We keep
-// the original downstream headers/status and append validated 206 bodies behind them.
-function mediaResumePlan(method,status,headers) {
-  if(String(method).toUpperCase()!=='GET'||![200,206].includes(status))return null;
-  const length=Number(headers['content-length']);
-  if(!Number.isSafeInteger(length)||length<=0||String(headers['content-encoding']||'identity').toLowerCase()!=='identity')return null;
-  if(status===206){
-    const range=contentRange(headers['content-range']);
-    if(!range||range.end-range.start+1!==length)return null;
-    return {...range,length,validator:String(headers.etag||headers['last-modified']||'')};
-  }
-  return {start:0,end:length-1,total:length,length,validator:String(headers.etag||headers['last-modified']||'')};
-}
-
-function compatibleResume(status,headers,plan,next,same=true) {
-  const range=contentRange(headers['content-range']),length=Number(headers['content-length']);
-  if(status!==206||!range||range.start!==next||range.end>plan.end||!Number.isSafeInteger(length)||length!==range.end-range.start+1)return false;
-  // Another address may label the same file differently; there the size and the bytes decide.
-  if(!same)return plan.total!==null&&range.total===plan.total;
-  if(plan.validator){const current=String(headers.etag||headers['last-modified']||'');if(current&&current!==plan.validator)return false;}
-  return true;
-}
-
-// Reads the first bytes of another address's answer and compares them with the last ones the viewer got.
-async function continuesWith(source,tail) {
-  if(!tail.length)return false;
-  let got=Buffer.alloc(0);
-  for(;;){
-    // Take whatever is there: asking for more than has arrived reports "readable" again at once, forever.
-    const chunk=source.read();
-    if(chunk){
-      got=Buffer.concat([got,chunk]);
-      if(got.length>=tail.length){ if(got.length>tail.length)source.unshift(got.subarray(tail.length)); return got.subarray(0,tail.length).equals(tail); }
-      continue;
-    }
-    if(source.destroyed||source.readableEnded)return false;
-    await new Promise(resolve=>{const done=()=>{for(const name of ['readable','end','error','close'])source.off(name,done);resolve()};for(const name of ['readable','end','error','close'])source.on(name,done)});
-  }
-}
-
-const pause=(ms,res)=>new Promise(resolve=>{const done=()=>{clearTimeout(timer);res.off('close',done);resolve()},timer=setTimeout(done,ms);res.once('close',done)});
-
-// stall is the idle-watchdog duration for this leg; a function so the caller can shorten it during the
-// reused-socket startup window and widen it once the stream has proven healthy.
-function waitForDrain(res,source,stall) {
-  return new Promise((resolve,reject)=>{
-    if(res.destroyed||res.writableEnded)return reject(Object.assign(new Error('client closed'),{code:'ECLIENTGONE'}));
-    const restore=(typeof stall==='function'?stall():stall)??MEDIA_STALL_TIMEOUT_MS;
-    const deadline=setTimeout(()=>{relayCounters.drainTimeouts++;cleanup();reject(Object.assign(new Error('downstream drain timeout'),{code:'ECLIENTGONE'}))},MEDIA_DRAIN_TIMEOUT_MS);
-    deadline.unref?.();
-    const cleanup=()=>{clearTimeout(deadline);res.off('drain',drain);res.off('close',closed);res.off('error',failed)};
-    const drain=()=>{cleanup();source?.socket?.setTimeout?.(restore);resolve()};
-    const closed=()=>{cleanup();reject(Object.assign(new Error('client closed'),{code:'ECLIENTGONE'}))};
-    const failed=error=>{cleanup();reject(error)};
-    // A paused/slow client is legitimate backpressure, not an upstream stall. Suspend the source
-    // idle watchdog until Nginx/the client can accept more bytes.
-    source?.socket?.setTimeout?.(0);
-    res.once('drain',drain);res.once('close',closed);res.once('error',failed);
-  });
-}
-
-// limits: what may hold bytes back (the node's own limit, this machine's cap). waiting: told whenever the
-// stream starts or stops waiting for something other than the origin.
-async function pumpMedia(source,res,onBytes,stall,limits=[],waiting=()=>{}) {
-  let armed;
-  // Re-arm only when the phase value actually changes (setTimeout on every chunk would be wasteful).
-  const arm=()=>{ const v=typeof stall==='function'?stall():stall; if(v!==undefined&&v!==armed){armed=v;source?.socket?.setTimeout?.(v);} };
-  arm();
-  for await (const chunk of source) {
-    if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});
-    if(!chunk.length)continue;
-    let wait=0;for(const limit of limits)wait=Math.max(wait,limit.take(chunk.length));
-    if(wait){
-      // Held back by us: the origin is not the one being slow, so its watchdog rests.
-      waiting('cap');source?.socket?.setTimeout?.(0);armed=undefined;
-      while(wait&&!res.destroyed){await new Promise(resolve=>setTimeout(resolve,wait));wait=0;for(const limit of limits)wait=Math.max(wait,limit.wait());}
-      waiting('up');if(res.destroyed)throw Object.assign(new Error('client closed'),{code:'ECLIENTGONE'});
-    }
-    if(!res.write(chunk)){waiting('down');await waitForDrain(res,source,stall);waiting('up');}
-    onBytes(chunk.length,chunk);
-    arm();
-  }
-}
 
 function accessPrefix(route, suppliedKey = '') {
   return route.accessMode === 'alias_only' ? `/${route.alias}` : `/${route.alias}/${suppliedKey}`;
@@ -471,163 +227,7 @@ function joinTarget(target, rest, search) {
   base.pathname=`${left}${right}`.replace(/\/{2,}/g,'/'); base.search=search; return base;
 }
 
-// Operator-declared backend stream hosts for this node (host or host:port), only when the feature is
-// enabled. These are the sole domains the /.aegis-vod/ path may reach and the only ones we rewrite.
-function streamRewriteDomains(route) {
-  const sr=route&&route.streamRewrite;
-  if(!sr||sr.enabled!==true||!Array.isArray(sr.domains))return [];
-  return sr.domains.map(d=>String(d||'').trim().toLowerCase()).filter(Boolean);
-}
-// Resolve a /.aegis-vod/<scheme>/<host>/<rest> request back to the real stream domain. The scheme is
-// the upstream transport (http|https) and the host must be one the operator declared for this node —
-// anything else is rejected so the path can't be turned into an open proxy. Returns null when the
-// request is not a stream-relay path.
-function vodTarget(found, search) {
-  const rest=found.rest||'', marker=`/${RELAY_VOD_SEGMENT}/`;
-  if(!rest.startsWith(marker))return null;
-  const allowed=streamRewriteDomains(found.route);
-  if(!allowed.length)throw new Error('stream rewrite disabled');
-  const seg=rest.slice(marker.length).split('/');
-  const scheme=(seg[0]||'').toLowerCase(), token=(seg[1]||'').toLowerCase(), name=token.split(':')[0];
-  if(scheme!=='http'&&scheme!=='https')throw new Error('invalid stream scheme');
-  if(!token||!(allowed.includes(token)||allowed.includes(name)))throw new Error('stream host not allowed');
-  const target=new URL(`${scheme}://${token}`);
-  if(target.username||target.password||target.pathname!=='/'||target.hostname!==name)throw new Error('invalid stream host');
-  target.pathname='/'+seg.slice(2).join('/'); target.search=search||'';
-  return {target,token};
-}
-// A text/manifest rewriter that turns absolute stream-domain URLs into paths on this relay, or null
-// when the feature is off or the public host is unknown. Scheme-qualified and boundary-guarded so a
-// declared host is never matched as a suffix of a lookalike domain (e.g. vod.example inside
-// vod.example.evil). The upstream scheme is preserved in the path; ws/wss map to the relay's own
-// websocket scheme so live sockets stay on our domain too.
-function buildStreamRewriter(route, publicContext, prefix) {
-  const domains=streamRewriteDomains(route);
-  if(!domains.length||!publicContext.host)return null;
-  const base=`${publicContext.proto}://${publicContext.host}${prefix}/${RELAY_VOD_SEGMENT}/`;
-  const wsBase=`${publicContext.proto==='https'?'wss':'ws'}://${publicContext.host}${prefix}/${RELAY_VOD_SEGMENT}/`;
-  const alt=domains.map(d=>d.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|');
-  const regex=new RegExp('(https?|wss?):\\/\\/('+alt+')(:\\d+)?(?=[/"\'?#\\\\]|$)','g');
-  const replacer=m=>{ const s=m[1].toLowerCase(), secure=s==='https'||s==='wss', ws=s==='ws'||s==='wss';
-    return (ws?wsBase:base)+(secure?'https':'http')+'/'+m[2]+(m[3]||''); };
-  // Longest possible match: scheme + longest declared host + ":65535". Carry this many trailing chars
-  // between chunks so a URL split across chunk boundaries is never mis-emitted.
-  const keep=Math.max(...domains.map(d=>d.length))+16;
-  return { regex, replacer, keep };
-}
-function isRewritableType(contentType) {
-  const ct=String(contentType||'').toLowerCase();
-  return /^text\//.test(ct) || /(json|xml|javascript|ecmascript|mpegurl|dash\+xml)/.test(ct);
-}
-function isManifestResponse(contentType, pathname='') {
-  const ct=String(contentType||'').toLowerCase(),path=String(pathname||'').toLowerCase();
-  return /(mpegurl|dash\+xml)/.test(ct)||/\.(?:m3u8|mpd)(?:$|[?#])/i.test(path);
-}
-// A playback URL is a byte stream unless it is unmistakably an HLS/DASH manifest. Some Emby/CDN
-// stacks return a first, non-Range media response as HTTP 200 and occasionally mislabel it as
-// text/plain or application/json. Sending that body through StringDecoder/RegExp corrupts bytes,
-// burns CPU and throttles the stream. Keep the entire media path zero-copy by default; API responses
-// such as PlaybackInfo are not classified as playback and remain eligible for URL rewriting.
-export function shouldRewriteStreamBody({method='GET',status=200,headers={},playback=false,pathname=''}) {
-  if(String(method).toUpperCase()==='HEAD'||headers.range||headers['content-range']||status===206||status===204||status===304)return false;
-  if(!isRewritableType(headers['content-type']))return false;
-  if(playback&&!isManifestResponse(headers['content-type'],pathname))return false;
-  return true;
-}
-// A streaming stream-URL rewriter. It never buffers the whole body — it rewrites matches as bytes
-// flow through and only holds back a short tail (a possible partial URL at a chunk boundary), so the
-// client starts receiving the response immediately. This keeps playback start fast and can never
-// stall a stream, even if a body is large or a response is misclassified as rewritable.
-class StreamRewrite extends Transform {
-  constructor({regex,replacer,keep}){ super(); this.regex=regex; this.replacer=replacer; this.keep=keep; this.decoder=new StringDecoder('utf8'); this.carry=''; }
-  _transform(chunk,_enc,cb){
-    const s=this.carry+this.decoder.write(chunk);
-    if(s.length<=this.keep){ this.carry=s; return cb(); }
-    const safe=s.length-this.keep; this.regex.lastIndex=0;
-    let out='',lastEnd=0,m;
-    while((m=this.regex.exec(s))){
-      if(m.index>=safe)break;              // starts in the carry zone — might be incomplete, defer it
-      out+=s.slice(lastEnd,m.index)+this.replacer(m); lastEnd=m.index+m[0].length;
-    }
-    const emitEnd=Math.max(lastEnd,safe);
-    out+=s.slice(lastEnd,emitEnd); this.carry=s.slice(emitEnd);
-    if(out)this.push(out); cb();
-  }
-  _flush(cb){ const s=this.carry+this.decoder.end(); this.regex.lastIndex=0; this.push(s.replace(this.regex,(...a)=>this.replacer(a))); cb(); }
-}
-// Streaming decompressor matched to the body's encoding, or null for identity/none. Undefined return
-// means an encoding we can't decode — the caller then streams the body through untouched.
-function decompressor(encoding){
-  const e=String(encoding||'').toLowerCase();
-  if(!e||e==='identity')return null;
-  if(e==='gzip'||e==='x-gzip')return zlib.createGunzip();
-  if(e==='deflate')return zlib.createInflate();
-  if(e==='br')return zlib.createBrotliDecompress();
-  return undefined;
-}
 
-function externalRedirectPath(location, base) {
-  const basePath=base.pathname.replace(/\/$/,'');
-  if(basePath&&basePath!=='/'&&(location.pathname===basePath||location.pathname.startsWith(`${basePath}/`))){
-    return location.pathname.slice(basePath.length)||'/';
-  }
-  if(!basePath||basePath==='/')return location.pathname;
-  return null;
-}
-
-function redirectSecret(route, appKey) {
-  if(isRouteAuthKey(route.routeAuthKey))return Buffer.from(route.routeAuthKey,'base64url');
-  if(isRouteAuthKey(route.linkKey))return Buffer.from(route.linkKey,'base64url');
-  if(Buffer.isBuffer(appKey)&&appKey.length===32)return appKey;
-  throw new Error('redirect relay key unavailable');
-}
-
-function redirectAad(route) {
-  return Buffer.from(`AegisRelay:redirect:v1:${route.id||route.alias}`,'utf8');
-}
-
-function sealRedirectTarget(route, target, appKey, playback) {
-  const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',redirectSecret(route,appKey),iv);
-  cipher.setAAD(redirectAad(route));
-  const encrypted=Buffer.concat([cipher.update(JSON.stringify({target:target.href,playback:playback===true}),'utf8'),cipher.final()]);
-  return Buffer.concat([iv,cipher.getAuthTag(),encrypted]).toString('base64url');
-}
-
-function openRedirectTarget(route, token, appKey) {
-  if(!route.linkKey)return unsealRedirectTarget(route,token,appKey);
-  // Links given out before the machine learned the shared key are still in players' hands.
-  try{return unsealRedirectTarget(route,token,appKey)}catch{return unsealRedirectTarget({...route,linkKey:''},token,appKey)}
-}
-
-function unsealRedirectTarget(route, token, appKey) {
-  const payload=Buffer.from(String(token||''),'base64url');
-  if(payload.length<29||payload.toString('base64url')!==token)throw new Error('invalid redirect relay token');
-  const decipher=crypto.createDecipheriv('aes-256-gcm',redirectSecret(route,appKey),payload.subarray(0,12));
-  decipher.setAAD(redirectAad(route));decipher.setAuthTag(payload.subarray(12,28));
-  const decoded=JSON.parse(Buffer.concat([decipher.update(payload.subarray(28)),decipher.final()]).toString('utf8'));
-  const target=new URL(decoded.target);
-  if(!['http:','https:'].includes(target.protocol)||target.username||target.password)throw new Error('invalid redirect relay target');
-  return {target,playback:decoded.playback===true};
-}
-
-function continuationTarget(found, appKey) {
-  const parts=found.rest.split('/').filter(Boolean);
-  if(parts[0]!==RELAY_REDIRECT_SEGMENT)return null;
-  if(parts.length!==2)throw new Error('invalid redirect relay path');
-  return openRedirectTarget(found.route,parts[1],appKey);
-}
-
-function publicRelayLocation(found, target, context, appKey, playback) {
-  const token=sealRedirectTarget(found.route,target,appKey,playback),path=`${found.prefix}/${RELAY_REDIRECT_SEGMENT}/${token}`;
-  return context.host?`${context.proto}://${context.host}${path}`:path;
-}
-
-function publicRequestContext(req) {
-  const host=String(req.headers.host||'').trim();
-  const forwarded=String(req.headers['x-forwarded-proto']||'').split(',')[0].trim().toLowerCase();
-  const proto=forwarded==='https'||forwarded==='http'?forwarded:(req.socket.encrypted?'https':'http');
-  return {host,proto};
-}
 
 function cleanResponseHeaders(input) {
   const out=strip(input); delete out.server; delete out.via; delete out['x-powered-by'];

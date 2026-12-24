@@ -1542,6 +1542,13 @@ function applyLive(live){
   else if(state.page==='nodes')updateDeployment();
   else if(state.page==='agents')paintAgentLive();
 }
+// Applies what src/json-delta.js wrote: [value] replaces, 0 removes, an object goes one level deeper.
+function applyDelta(value,patch){
+  if(Array.isArray(patch))return patch[0];
+  const out=Array.isArray(value)?value.slice():{...value};
+  for(const [key,part] of Object.entries(patch)){if(part===0)delete out[key];else out[key]=applyDelta(out[key],part)}
+  return out;
+}
 let eventController,retryTimer;
 function setConnection(live){
   const el=$('#live-state');
@@ -1554,11 +1561,11 @@ async function streamDashboard(){
   eventController?.abort();
   const controller=eventController=new AbortController();
   try{
-    const response=await fetch(base+'/events',{headers:{'x-csrf-token':state.csrf},signal:controller.signal});
+    const response=await fetch(base+'/events?delta=1',{headers:{'x-csrf-token':state.csrf},signal:controller.signal});
     if(response.status===401){showLogin();return}
     if(!response.ok||!String(response.headers.get('content-type')||'').includes('text/event-stream'))throw Error('event stream unavailable');
     const reader=response.body.getReader(),decoder=new TextDecoder();
-    let buffer='';
+    let buffer='';const received={};
     while(!controller.signal.aborted){
       const {done,value}=await reader.read();
       if(done)break;
@@ -1570,8 +1577,12 @@ async function streamDashboard(){
         if(!line||controller.signal.aborted)continue;
         const event=(lines.find(x=>x.startsWith('event:'))||'event: dashboard').slice(6).trim();
         setConnection(true);
-        if(event==='rate'){applyLive(JSON.parse(line.slice(5)));continue}
-        state.dashboard=JSON.parse(line.slice(5));trackMachines(state.dashboard.machines);
+        const name=event.replace(/-delta$/,''),data=JSON.parse(line.slice(5));
+        // The page adds live figures to its copy, so the feed's own copy is kept apart.
+        received[name]=name===event?data:applyDelta(received[name],data);
+        const current=structuredClone(received[name]);
+        if(name==='rate'){applyLive(current);continue}
+        state.dashboard=current;trackMachines(current.machines);
         showDashboard();
       }
     }

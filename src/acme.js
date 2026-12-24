@@ -1,6 +1,7 @@
 // Minimal ACME (RFC 8555) client: one DNS name, DNS-01 only, no dependencies. DNS-01 is what lets the
 // panel get a certificate for a shared name whose A record points at only one of its machines.
 import crypto from 'node:crypto';
+import { httpFetch } from './http-client.js';
 
 export const LETS_ENCRYPT='https://acme-v02.api.letsencrypt.org/directory';
 const b64=value=>Buffer.from(value).toString('base64url');
@@ -27,12 +28,12 @@ class AcmeClient{
   constructor({directory,accountKey,kid=''}){this.directoryUrl=directory;this.key=crypto.createPrivateKey(accountKey);this.kid=kid;this.nonce='';
     const jwk=crypto.createPublicKey(this.key).export({format:'jwk'});this.jwk={crv:jwk.crv,kty:jwk.kty,x:jwk.x,y:jwk.y};
     this.thumbprint=b64(crypto.createHash('sha256').update(JSON.stringify(this.jwk)).digest());}
-  async open(){const response=await fetch(this.directoryUrl,{signal:AbortSignal.timeout(20_000)});if(!response.ok)throw new Error(`证书服务不可用（HTTP ${response.status}）`);this.dir=await response.json();}
+  async open(){const response=await httpFetch(this.directoryUrl,{timeoutMs:20_000});if(!response.ok)throw new Error(`证书服务不可用（HTTP ${response.status}）`);this.dir=await response.json();}
   async post(url,payload,{useJwk=false,retries=3}={}){
-    if(!this.nonce){const head=await fetch(this.dir.newNonce,{method:'HEAD',signal:AbortSignal.timeout(20_000)});this.nonce=head.headers.get('replay-nonce')||'';}
+    if(!this.nonce){const head=await httpFetch(this.dir.newNonce,{method:'HEAD',timeoutMs:20_000});this.nonce=head.headers.get('replay-nonce')||'';}
     const header=b64(JSON.stringify({alg:'ES256',nonce:this.nonce,url,...(useJwk?{jwk:this.jwk}:{kid:this.kid})})),body=payload===null?'':b64(JSON.stringify(payload));this.nonce='';
     const signature=b64(crypto.sign('sha256',Buffer.from(`${header}.${body}`),{key:this.key,dsaEncoding:'ieee-p1363'}));
-    const response=await fetch(url,{method:'POST',headers:{'content-type':'application/jose+json'},body:JSON.stringify({protected:header,payload:body,signature}),signal:AbortSignal.timeout(30_000)});
+    const response=await httpFetch(url,{method:'POST',headers:{'content-type':'application/jose+json'},body:JSON.stringify({protected:header,payload:body,signature}),timeoutMs:30_000});
     this.nonce=response.headers.get('replay-nonce')||'';
     const text=await response.text();let data=null;try{data=JSON.parse(text)}catch{}
     if(!response.ok){

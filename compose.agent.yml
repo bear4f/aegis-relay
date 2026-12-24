@@ -24,7 +24,8 @@ services:
       NODE_OPTIONS: --max-old-space-size=192
     tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/').then(r=>{if(!r.ok)process.exit(1)})"]
+      # wget ships with the image; starting node for every check costs ~20x the CPU.
+      test: ["CMD", "wget", "-q", "-T", "4", "-O", "/dev/null", "http://127.0.0.1:8080/"]
       interval: 30s
       timeout: 5s
       retries: 3

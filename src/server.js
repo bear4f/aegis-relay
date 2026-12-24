@@ -27,6 +27,8 @@ import { qrRows } from './qr.js';
 import { fetchPanelIcon, MAX_ICON_BYTES, normalizePanelIcon } from './panel-icon.js';
 import { SharedDomains } from './shared-domain.js';
 import { ProbeTraffic } from './probe-traffic.js';
+import { PanelAssets } from './panel-assets.js';
+import { DashboardFeed } from './dashboard-feed.js';
 import { NodeIcons, iconType, isIconName, normalizeLibraryUrl, MAX_CUSTOM_LIBRARIES, MAX_NODE_ICON_BYTES, fetchBounded } from './node-icons.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -84,20 +86,7 @@ store.data.sessions = sessions;
 function pruneSessions(){const now=Date.now();for(const [sid,session] of Object.entries(sessions))if(!session||Number(session.expires)<now)delete sessions[sid];for(const [sid] of Object.entries(sessions).sort((a,b)=>Number(b[1].expires)-Number(a[1].expires)).slice(16))delete sessions[sid]}
 pruneSessions();
 const loginLimiter = new RateLimiter(6, 5 * 60_000);
-// Panel assets are read once at start, fingerprinted by content and precompressed. Pages link to
-// `file?v=<hash>`, so a matching request may be cached for a year and a web-only change (same version)
-// still reaches browsers at once; any other `v` is answered with no-cache. JS/CSS/HTML shrink ~4x
-// with brotli/gzip, which on a slow cross-border link is most of the panel's load time.
-const assetHash = buf => crypto.createHash('sha256').update(buf).digest('hex').slice(0,12);
-function panelAsset(body,type){const buf=Buffer.isBuffer(body)?body:Buffer.from(body);return {body:buf,type,hash:assetHash(buf),gzip:zlib.gzipSync(buf,{level:9}),br:zlib.brotliCompressSync(buf,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:11,[zlib.constants.BROTLI_PARAM_SIZE_HINT]:buf.length}})}}
-// Only exact bundled names can ever be served; woff2 is already compressed.
-const fontFiles = new Map(fs.readdirSync(path.join(ROOT,'web','fonts')).filter(name=>/^[a-z0-9-]+\.woff2$/.test(name)).map(name=>{const body=fs.readFileSync(path.join(ROOT,'web','fonts',name));return [name,{body,hash:assetHash(body)}]}));
-const fontStylesheet = panelAsset(fs.readFileSync(path.join(ROOT,'web','fonts.css'),'utf8').replace(/url\(fonts\/([a-z0-9-]+\.woff2)\)/g,(m,name)=>fontFiles.has(name)?`url(fonts/${name}?v=${fontFiles.get(name).hash})`:m),'text/css; charset=utf-8');
-const staticAssets = new Map([['/app.js',panelAsset(fs.readFileSync(path.join(ROOT,'web','app.js')),'text/javascript; charset=utf-8')],['/style.css',panelAsset(fs.readFileSync(path.join(ROOT,'web','style.css')),'text/css; charset=utf-8')],['/help.css',panelAsset(fs.readFileSync(path.join(ROOT,'web','help.css')),'text/css; charset=utf-8')],['/fonts.css',fontStylesheet]]);
-const ui = panelAsset(fs.readFileSync(path.join(ROOT, 'web', 'index.html'),'utf8').replace('APP_JS',`app.js?v=${staticAssets.get('/app.js').hash}`).replace('STYLE_CSS',`style.css?v=${staticAssets.get('/style.css').hash}`).replace('HELP_CSS',`help.css?v=${staticAssets.get('/help.css').hash}`).replace('href="fonts.css"',`href="fonts.css?v=${fontStylesheet.hash}"`).replace(/href="fonts\/([a-z0-9-]+\.woff2)"/g,(m,name)=>fontFiles.has(name)?`href="fonts/${name}?v=${fontFiles.get(name).hash}"`:m).replaceAll('APP_VERSION',(()=>{const c=readText(PANEL_UPDATE.commit),tag=/^[0-9a-f]{40}$/.test(c)?c.slice(0,7):buildId().slice(0,7);return tag?`${APP_VERSION} · ${tag}`:APP_VERSION})()),'text/html; charset=utf-8');
-function acceptedEncoding(req){const accept=String(req?.headers?.['accept-encoding']||'');return /\bbr\b/.test(accept)?'br':/\bgzip\b/.test(accept)?'gzip':''}
-function sendAsset(req,res,asset,cacheControl){const enc=acceptedEncoding(req),body=enc?asset[enc]:asset.body;res.writeHead(200,headers({'content-type':asset.type,'cache-control':cacheControl,vary:'accept-encoding','content-length':body.length,...(enc?{'content-encoding':enc}:{})}));res.end(body)}
-const CACHE_FOREVER='public, max-age=31536000, immutable';
+const assets=new PanelAssets({dir:path.join(ROOT,'web'),headers,versionLabel:(()=>{const c=readText(PANEL_UPDATE.commit),tag=/^[0-9a-f]{40}$/.test(c)?c.slice(0,7):buildId().slice(0,7);return tag?`${APP_VERSION} · ${tag}`:APP_VERSION})()});
 const agentInstaller = fs.readFileSync(path.join(ROOT,'scripts','agent-install.sh'));
 const agentUpgrader = fs.readFileSync(path.join(ROOT,'scripts','agent-upgrade.sh'));
 
@@ -241,19 +230,8 @@ function liveRates(){
   total=roundRate(total);rateHistory.record(total);
   return{at:Date.now(),total,active,idle,waiting,machines:machinesOut,nodes:nodesOut};
 }
-// Every open dashboard shares one build of each update instead of rebuilding it per connection.
-const dashboardClients=new Set();
-let dashboardTimer=null,dashboardSentAt=0,liveTimer=null,rateSentAt=0;
-function broadcast(event,data){if(!dashboardClients.size)return;const frame=`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;for(const res of dashboardClients)res.write(frame);}
-function pushDashboard(){clearTimeout(dashboardTimer);dashboardTimer=null;dashboardSentAt=Date.now();broadcast('dashboard',dashboardSnapshot());}
-function pushRate(){clearTimeout(liveTimer);liveTimer=null;rateSentAt=Date.now();broadcast('rate',liveRates());}
-// The rate goes out within a quarter second of each report; the full dashboard (counters, health,
-// startup times) at most every 3 seconds, since nothing on it needs to move faster than that.
-const DASHBOARD_GAP_MS=3000,RATE_GAP_MS=250;
-function scheduleDashboard(){if(dashboardTimer||!dashboardClients.size)return;dashboardTimer=setTimeout(pushDashboard,Math.max(0,DASHBOARD_GAP_MS-(Date.now()-dashboardSentAt)));dashboardTimer.unref?.();}
-function scheduleRate(){if(liveTimer||!dashboardClients.size)return;liveTimer=setTimeout(pushRate,Math.max(0,RATE_GAP_MS-(Date.now()-rateSentAt)));liveTimer.unref?.();}
-metrics.subscribe(scheduleDashboard);telemetryListeners.add(scheduleDashboard);rateListeners.add(scheduleRate);probeTraffic.onRead=scheduleDashboard;
-setInterval(()=>{if(dashboardClients.size)pushDashboard()},15000).unref?.();
+const feed=new DashboardFeed({dashboard:dashboardSnapshot,rate:liveRates});
+metrics.subscribe(feed.scheduleDashboard);telemetryListeners.add(feed.scheduleDashboard);rateListeners.add(feed.scheduleRate);probeTraffic.onRead=feed.scheduleDashboard;feed.start();
 // Full per-node viewer roster (IP + device), merged and de-duplicated across every machine serving it.
 function accessSnapshot(){
   const {machines}=machineTelemetryList();
@@ -371,9 +349,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   if (req.method === 'GET' && rel === '/notifications') return json(res,200,notifier.view());
   if (req.method === 'PUT' && rel === '/notifications') {const b=await body(req),result=notifier.configure(b);store.audit('notifications.updated',ip(req));return json(res,200,result);}
   if (req.method === 'POST' && rel === '/notifications/test') {await notifier.test();store.audit('notifications.tested',ip(req));return json(res,200,{ok:true});}
-  if (req.method === 'GET' && rel === '/events') {res.writeHead(200,headers({'content-type':'text/event-stream','connection':'keep-alive'}));
-    res.write(`event: dashboard\ndata: ${JSON.stringify(dashboardSnapshot())}\n\n`);res.write(`event: rate\ndata: ${JSON.stringify(liveRates())}\n\n`);
-    dashboardClients.add(res);req.on('close',()=>dashboardClients.delete(res));return;}
+  if (req.method === 'GET' && rel === '/events') {res.writeHead(200,headers({'content-type':'text/event-stream','connection':'keep-alive'}));feed.add(res,new URL(req.url,'http://admin.invalid').searchParams.get('delta')==='1');return;}
   if (req.method === 'GET' && rel === '/export') return json(res,200,{version:1,exportedAt:new Date().toISOString(),routes:store.data.routes.map(r=>{const x=publicRoute(r);delete x.id;delete x.createdAt;delete x.updatedAt;return x})});
   if (req.method === 'POST' && rel === '/import') {const b=await body(req),items=Array.isArray(b.routes)?b.routes.slice(0,50):[];const credentials=[],errors=[];for(const item of items){try{const alias=checkedAlias(item.alias);if(store.data.routes.some(r=>r.alias===alias))throw new Error('alias already exists');const allowPrivate=item.allowPrivate===true,upstreams=await validateUpstreamList(item.upstreams||item.upstream,allowPrivate),accessMode=item.accessMode==='alias_only'?'alias_only':'key',accessKey=accessMode==='key'?randomToken(24):'',now=new Date().toISOString();const r={id:randomToken(12),alias,name:String(item.name||alias).slice(0,80),upstreams,allowPrivate,tlsVerify:item.tlsVerify!==false,enabled:item.enabled!==false,accessMode,showOnHome:item.showOnHome===true,clientProfile:cleanProfile(item.clientProfile),streamRewrite:cleanStreamRewrite(item.streamRewrite),tags:cleanTags(item.tags),notes:String(item.notes||'').slice(0,500),favorite:item.favorite===true,sortOrder:numeric(item.sortOrder,-10000,10000),speedLimitMbps:numeric(item.speedLimitMbps,0,100000),mediaDirect:item.mediaDirect===true,priority:item.priority===true,monthlyQuotaGB:numeric(item.monthlyQuotaGB,0,1000000),reminderDays:numeric(item.reminderDays,0,365),accessAlertThreshold:numeric(item.accessAlertThreshold,0,100000),...routeAuthFields(accessKey),createdAt:now,updatedAt:now};store.data.routes.push(r);ensureLocalDeployment(store.data,r.id,now);credentials.push({alias,...credentialsFor(r,accessKey)})}catch(e){errors.push({alias:String(item?.alias||''),error:e.message})}}store.audit('routes.imported',ip(req),`${credentials.length} imported`);(localAgent.reconcile(),agentApi.invalidate());return json(res,200,{imported:credentials.length,credentials,errors});}
   if (req.method === 'GET' && rel === '/diagnostics') return json(res,200,{nodes:getRuntimeStatus(localAgent.routeSource.getRoutes())});
@@ -460,7 +436,7 @@ async function api(req, res, rel, cookiePath = cfg.adminPath) {
   return json(res,404,{error:'not found'});
 }
 
-async function serveAdmin(req,res,prefix){try{const u=new URL(req.url,'http://admin.invalid');if(prefix!=='/'&&u.pathname===prefix&&req.method==='GET'){res.writeHead(308,headers({location:`${prefix}/`}));return res.end()}const rel=adminRelative(u.pathname,prefix);if(rel===null)return json(res,404,{error:'not found'});if(rel.startsWith('/api/'))return await api(req,res,rel.slice(4),prefix);if(req.method!=='GET')return json(res,405,{error:'method not allowed'});const asset=staticAssets.get(rel);if(asset)return sendAsset(req,res,asset,u.searchParams.get('v')===asset.hash?CACHE_FOREVER:'no-cache');if(rel.startsWith('/fonts/')){const font=fontFiles.get(rel.slice(7));if(!font)return json(res,404,{error:'not found'});res.writeHead(200,headers({'content-type':'font/woff2','cache-control':u.searchParams.get('v')===font.hash?CACHE_FOREVER:'public, max-age=86400','content-length':font.body.length}));return res.end(font.body)}if(rel!=='/'&&rel!=='/index.html')return json(res,404,{error:'not found'});sendAsset(req,res,ui,'no-store');}catch(e){json(res,e.status||400,{error:String(e.message||'request rejected').slice(0,160)});}}
+async function serveAdmin(req,res,prefix){try{const u=new URL(req.url,'http://admin.invalid');if(prefix!=='/'&&u.pathname===prefix&&req.method==='GET'){res.writeHead(308,headers({location:`${prefix}/`}));return res.end()}const rel=adminRelative(u.pathname,prefix);if(rel===null)return json(res,404,{error:'not found'});if(rel.startsWith('/api/'))return await api(req,res,rel.slice(4),prefix);if(req.method!=='GET')return json(res,405,{error:'method not allowed'});if(!await assets.serve(req,res,rel,u.searchParams.get('v')))return json(res,404,{error:'not found'});}catch(e){json(res,e.status||400,{error:String(e.message||'request rejected').slice(0,160)});}}
 const admin=http.createServer((req,res)=>serveAdmin(req,res,cfg.adminPath));
 admin.requestTimeout=35_000;admin.headersTimeout=10_000;admin.listen(cfg.adminPort,cfg.adminHost,()=>console.log(`AegisRelay admin listening on http://${cfg.adminHost}:${cfg.adminPort}${cfg.adminPath}`));
 const relay=makeProxyHandler(localAgent.routeSource,key,metrics);
