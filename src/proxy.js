@@ -143,7 +143,7 @@ function normalizedUpstreams(route) {
 }
 
 function isPlaybackPath(pathname) {
-  return /\/(?:emby\/)?(?:Videos|Audio|LiveTV)\//i.test(pathname) || /\/Items\/[^/]+\/Download/i.test(pathname);
+  return /\/(?:emby\/)?(?:Videos|Audio|LiveTV)\//i.test(pathname) || /\/Items\/[^/]+\/Download/i.test(pathname) || /\/online-media\/stream\.(?:ts|m4s|mp4|mkv|webm)(?:$|[?#])/i.test(pathname);
 }
 
 function contentRange(value) {
@@ -341,6 +341,61 @@ function buildStreamRewriter(route, publicContext, prefix) {
 function isRewritableType(contentType) {
   const ct=String(contentType||'').toLowerCase();
   return /^text\//.test(ct) || /(json|xml|javascript|ecmascript|mpegurl|dash\+xml)/.test(ct);
+}
+function isHlsManifestResponse(contentType, pathname='') {
+  const ct=String(contentType||'').toLowerCase(),path=String(pathname||'').toLowerCase();
+  return /mpegurl/.test(ct)||/\.m3u8(?:$|[?#])/i.test(path);
+}
+export function shouldRewriteM3u8RootPaths({method='GET',status=200,headers={},pathname=''}) {
+  if(String(method).toUpperCase()==='HEAD'||status<200||status>=300||headers.range||headers['content-range']||status===206||status===204||status===304)return false;
+  return isHlsManifestResponse(headers['content-type'],pathname);
+}
+class M3u8RootPathRewrite extends Transform {
+  constructor(prefix, basePath=''){
+    super();
+    this.prefix=String(prefix||'').replace(/\/+$/,'');
+    const bp=String(basePath||'').replace(/\/+$/,'');
+    this.basePath=bp&&bp!=='/'?bp:'';
+    this.decoder=new StringDecoder('utf8');
+    this.carry='';
+  }
+  _prefixPath(p){
+    if(!this.prefix||!p.startsWith('/')||p.startsWith('//'))return p;
+    if(p===this.prefix||p.startsWith(this.prefix+'/'))return p;
+    if(this.basePath&&(p===this.basePath||p.startsWith(this.basePath+'/'))){
+      p=p.slice(this.basePath.length)||'/';
+    }
+    return this.prefix+p;
+  }
+  _rewriteLine(line){
+    const cr=line.endsWith('\r')?'\r':'';
+    const body=cr?line.slice(0,-1):line;
+    if(!body||!this.prefix)return line;
+    if(body.startsWith('#')){
+      return body.replace(/\bURI="(\/(?!\/)[^"]*)"/g,(m,p)=>`URI="${this._prefixPath(p)}"`)+cr;
+    }
+    const trimmed=body.trim();
+    if(trimmed.startsWith('/')&&!trimmed.startsWith('//')){
+      return this._prefixPath(trimmed)+cr;
+    }
+    return line;
+  }
+  _transform(chunk,_enc,cb){
+    const s=this.carry+this.decoder.write(chunk);
+    const lines=s.split('\n');
+    this.carry=lines.pop();
+    if(lines.length)this.push(lines.map(l=>this._rewriteLine(l)).join('\n')+'\n');
+    if(this.carry.length>65536){
+      this.push(this.carry);
+      this.carry='';
+    }
+    cb();
+  }
+  _flush(cb){
+    const tail=this.carry+this.decoder.end();
+    if(tail)this.push(this._rewriteLine(tail));
+    cb();
+  }
 }
 function isManifestResponse(contentType, pathname='') {
   const ct=String(contentType||'').toLowerCase(),path=String(pathname||'').toLowerCase();
@@ -636,15 +691,20 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         // playback response is passed straight through, including non-Range HTTP 200 bodies with a
         // wrong text/JSON MIME type. The rewrite itself streams and decompresses on the fly.
         const enc=out['content-encoding'];
-        const rewriteBody=!!rewriter&&shouldRewriteStreamBody({method:req.method,status,headers:{...out,range:req.headers.range},playback,pathname:target.pathname});
+        const rewriteStreamUrls=!!rewriter&&shouldRewriteStreamBody({method:req.method,status,headers:{...out,range:req.headers.range},playback,pathname:target.pathname});
+        const rewriteManifestPaths=!!found.prefix&&!vod&&(!continuation||routeOrigins.has(continuation.target.origin))&&shouldRewriteM3u8RootPaths({method:req.method,status,headers:{...out,range:req.headers.range},pathname:target.pathname});
+        const rewriteBody=rewriteStreamUrls||rewriteManifestPaths;
         const gunzip=rewriteBody?decompressor(enc):null;
         if (rewriteBody && gunzip!==undefined) {
           // Length and encoding change as we rewrite/decompress, so drop them and let the response chunk.
           delete out['content-encoding']; delete out['content-length'];
-          const rewrite=new StreamRewrite(rewriter);
+          const stages=[upRes];
+          if(gunzip)stages.push(gunzip);
+          if(rewriteStreamUrls)stages.push(new StreamRewrite(rewriter));
+          if(rewriteManifestPaths)stages.push(new M3u8RootPathRewrite(found.prefix,base.pathname));
           // pipeline (inside deliver) tears every stage down together if the decoder hits a mislabeled
           // body, so a bad response fails cleanly instead of stalling.
-          deliver(...(gunzip?[upRes,gunzip,rewrite]:[upRes,rewrite]));
+          deliver(...stages);
         } else {
           const resumePlan=playback&&speed<=0?mediaResumePlan(req.method,status,out):null;
           if(resumePlan)deliverResumable(upRes,resumePlan);else deliver(upRes);
