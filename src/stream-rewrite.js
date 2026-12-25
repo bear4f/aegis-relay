@@ -56,6 +56,61 @@ function isRewritableType(contentType) {
   const ct=String(contentType||'').toLowerCase();
   return /^text\//.test(ct) || /(json|xml|javascript|ecmascript|mpegurl|dash\+xml)/.test(ct);
 }
+function isHlsManifestResponse(contentType, pathname='') {
+  const ct=String(contentType||'').toLowerCase(),path=String(pathname||'').toLowerCase();
+  return /mpegurl/.test(ct)||/\.m3u8(?:$|[?#])/i.test(path);
+}
+export function shouldRewriteM3u8RootPaths({method='GET',status=200,headers={},pathname=''}) {
+  if(String(method).toUpperCase()==='HEAD'||status<200||status>=300||headers.range||headers['content-range']||status===206||status===204||status===304)return false;
+  return isHlsManifestResponse(headers['content-type'],pathname);
+}
+export class M3u8RootPathRewrite extends Transform {
+  constructor(prefix, basePath=''){
+    super();
+    this.prefix=String(prefix||'').replace(/\/+$/,'');
+    const bp=String(basePath||'').replace(/\/+$/,'');
+    this.basePath=bp&&bp!=='/'?bp:'';
+    this.decoder=new StringDecoder('utf8');
+    this.carry='';
+  }
+  _prefixPath(p){
+    if(!this.prefix||!p.startsWith('/')||p.startsWith('//'))return p;
+    if(p===this.prefix||p.startsWith(this.prefix+'/'))return p;
+    if(this.basePath&&(p===this.basePath||p.startsWith(this.basePath+'/'))){
+      p=p.slice(this.basePath.length)||'/';
+    }
+    return this.prefix+p;
+  }
+  _rewriteLine(line){
+    const cr=line.endsWith('\r')?'\r':'';
+    const body=cr?line.slice(0,-1):line;
+    if(!body||!this.prefix)return line;
+    if(body.startsWith('#')){
+      return body.replace(/\bURI="(\/(?!\/)[^"]*)"/g,(m,p)=>`URI="${this._prefixPath(p)}"`)+cr;
+    }
+    const trimmed=body.trim();
+    if(trimmed.startsWith('/')&&!trimmed.startsWith('//')){
+      return this._prefixPath(trimmed)+cr;
+    }
+    return line;
+  }
+  _transform(chunk,_enc,cb){
+    const s=this.carry+this.decoder.write(chunk);
+    const lines=s.split('\n');
+    this.carry=lines.pop();
+    if(lines.length)this.push(lines.map(l=>this._rewriteLine(l)).join('\n')+'\n');
+    if(this.carry.length>65536){
+      this.push(this.carry);
+      this.carry='';
+    }
+    cb();
+  }
+  _flush(cb){
+    const tail=this.carry+this.decoder.end();
+    if(tail)this.push(this._rewriteLine(tail));
+    cb();
+  }
+}
 function isManifestResponse(contentType, pathname='') {
   const ct=String(contentType||'').toLowerCase(),path=String(pathname||'').toLowerCase();
   return /(mpegurl|dash\+xml)/.test(ct)||/\.(?:m3u8|mpd)(?:$|[?#])/i.test(path);
