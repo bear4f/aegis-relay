@@ -1,3 +1,4 @@
+import { requestIp } from './security.js';
 // Who is using a node — for the operator to spot a relay that has been redistributed. The real client
 // IP comes from the X-Real-IP the fronting Nginx sets (the relay strips it before going upstream, so
 // the upstream never sees it); the device fields come from the Emby headers / auth line / query.
@@ -6,8 +7,8 @@ export const firstForwarded=v=>String(v||'').split(',')[0].trim();
 export function hasViewerIdentity(req,incoming){ const h=req.headers,q=incoming.searchParams; return !!(h['x-emby-authorization']||h['x-emby-token']||h.authorization||q.get('api_key')||q.get('X-Emby-Token')||q.get('X-MediaBrowser-Token')); }
 export function accessInfoFrom(req,incoming){
   const h=req.headers;
-  const ip=firstForwarded(h['x-real-ip'])||firstForwarded(h['x-forwarded-for'])||String(req.socket?.remoteAddress||'').replace(/^::ffff:/,'');
-  if(!ip)return null;
+  const ip=requestIp(req);
+  if(!ip||ip==='unknown')return null;
   const auth=String(h['x-emby-authorization']||h.authorization||''),q=incoming.searchParams;
   const field=re=>{const m=auth.match(re);return m?m[1]:'';};
   return { ip:clipText(ip,45),
