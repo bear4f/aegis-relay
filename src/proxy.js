@@ -651,7 +651,15 @@ export function handleUpgrade(req, socket, head, routeSource, key, metrics=null)
     markSuccess(found.route,targets[0]);
     s.on('error',()=>s.destroy());
     if(clientGone||socket.destroyed)return s.destroy();
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\n${Object.entries(r.headers).map(([k,v])=>`${k}: ${v}`).join('\r\n')}\r\n\r\n`);
+    const upgradeHeaders=stripAdminSetCookies({...r.headers});
+    const headerLines=[];
+    for(const [k,v] of Object.entries(upgradeHeaders)){
+      if(v===undefined)continue;
+      const safeK=String(k).replace(/[\r\n]/g,'');
+      const vals=Array.isArray(v)?v:[v];
+      for(const item of vals)headerLines.push(`${safeK}: ${String(item).replace(/[\r\n]/g,'')}`);
+    }
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\n${headerLines.join('\r\n')}\r\n\r\n`);
     const sent=metrics?.tunnel(found.route);if(sent){if(h.length)sent(h.length);s.on('data',chunk=>sent(chunk.length));}
     if(h.length)socket.write(h);if(head.length)s.write(head);
     s.pipe(socket);socket.pipe(s);
