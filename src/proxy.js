@@ -11,11 +11,11 @@ import { ThrottleTransform } from './metrics.js';
 import { externalRedirectPath, continuationTarget, publicRelayLocation, publicRequestContext } from './redirect-relay.js';
 import { matchRouteChannel } from './route-auth.js';
 import { isPrivateIP } from './security.js';
-import { streamRewriteDomains, vodTarget, buildStreamRewriter, shouldRewriteStreamBody, StreamRewrite, decompressor } from './stream-rewrite.js';
+import { streamRewriteDomains, vodTarget, buildStreamRewriter, shouldRewriteStreamBody, shouldRewriteM3u8RootPaths, StreamRewrite, M3u8RootPathRewrite, decompressor } from './stream-rewrite.js';
 import { RELAY_HIGH_WATER_MARK, httpAgent, httpsAgent, httpMediaAgent, httpsMediaAgent, relayCounters, tlsSessions, tlsSessionKey, rememberTlsSession, warmState, warmMediaSocket, trackActiveStream } from './upstream-pool.js';
 import { firstForwarded, hasViewerIdentity, accessInfoFrom } from './viewer-info.js';
 export { RELAY_HIGH_WATER_MARK, RELAY_SERVER_OPTIONS, clearTlsSessions, relayCounters } from './upstream-pool.js';
-export { shouldRewriteStreamBody } from './stream-rewrite.js';
+export { shouldRewriteStreamBody, shouldRewriteM3u8RootPaths } from './stream-rewrite.js';
 
 const HOP = new Set(['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade']);
 const RETRY_STATUS = new Set([502, 503, 504]);
@@ -133,7 +133,7 @@ function looksLikeMedia(method,status,headers){
   return /^(?:video|audio)\//.test(type)||(Number(headers['content-length'])>=8*1024*1024&&!type.startsWith('image/'));
 }
 function isPlaybackPath(pathname) {
-  return /\/(?:emby\/)?(?:Videos|Audio|LiveTV)\//i.test(pathname) || /\/Items\/[^/]+\/Download/i.test(pathname);
+  return /\/(?:emby\/)?(?:Videos|Audio|LiveTV)\//i.test(pathname) || /\/Items\/[^/]+\/Download/i.test(pathname) || /\/online-media\/stream\.(?:ts|m4s|mp4|mkv|webm)(?:$|[?#])/i.test(pathname);
 }
 
 
@@ -537,15 +537,20 @@ export function makeProxyHandler(routeSource, key, metrics = null) {
         // playback response is passed straight through, including non-Range HTTP 200 bodies with a
         // wrong text/JSON MIME type. The rewrite itself streams and decompresses on the fly.
         const enc=out['content-encoding'];
-        const rewriteBody=!!rewriter&&shouldRewriteStreamBody({method:req.method,status,headers:{...out,range:req.headers.range},playback,pathname:target.pathname});
+        const rewriteStreamUrls=!!rewriter&&shouldRewriteStreamBody({method:req.method,status,headers:{...out,range:req.headers.range},playback,pathname:target.pathname});
+        const rewriteManifestPaths=!!found.prefix&&!vod&&(!continuation||routeOrigins.has(continuation.target.origin))&&shouldRewriteM3u8RootPaths({method:req.method,status,headers:{...out,range:req.headers.range},pathname:target.pathname});
+        const rewriteBody=rewriteStreamUrls||rewriteManifestPaths;
         const gunzip=rewriteBody?decompressor(enc):null;
         if (rewriteBody && gunzip!==undefined) {
           // Length and encoding change as we rewrite/decompress, so drop them and let the response chunk.
           delete out['content-encoding']; delete out['content-length'];
-          const rewrite=new StreamRewrite(rewriter);
+          const stages=[upRes];
+          if(gunzip)stages.push(gunzip);
+          if(rewriteStreamUrls)stages.push(new StreamRewrite(rewriter));
+          if(rewriteManifestPaths)stages.push(new M3u8RootPathRewrite(found.prefix,base.pathname));
           // pipeline (inside deliver) tears every stage down together if the decoder hits a mislabeled
           // body, so a bad response fails cleanly instead of stalling.
-          deliver(...(gunzip?[upRes,gunzip,rewrite]:[upRes,rewrite]));
+          deliver(...stages);
         } else {
           const resumePlan=playback?mediaResumePlan(req.method,status,out):null;
           if(resumePlan)deliverResumable(upRes,resumePlan);else deliver(upRes);

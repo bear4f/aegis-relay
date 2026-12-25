@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import http from 'node:http';import https from 'node:https';
-import {clearTlsSessions,getRuntimeStatus,makeProxyHandler,RELAY_HIGH_WATER_MARK,RELAY_SERVER_OPTIONS,shouldRewriteStreamBody,stripAdminCredentials,stripAdminSetCookies,validateUpstream,validateUpstreamList} from '../src/proxy.js';import {deriveKey,tokenDigest} from '../src/security.js';
+import {clearTlsSessions,getRuntimeStatus,makeProxyHandler,RELAY_HIGH_WATER_MARK,RELAY_SERVER_OPTIONS,shouldRewriteM3u8RootPaths,shouldRewriteStreamBody,stripAdminCredentials,stripAdminSetCookies,validateUpstream,validateUpstreamList} from '../src/proxy.js';import {deriveKey,tokenDigest} from '../src/security.js';
 const TEST_TLS_CERT=`-----BEGIN CERTIFICATE-----
 MIIDGjCCAgKgAwIBAgIUIbeDFssFh3d60STn8JZVJvohWqwwDQYJKoZIhvcNAQEL
 BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MDcyNDA1NTI1MFoXDTM2MDcy
@@ -496,4 +496,81 @@ test('warm spare probes are credential-free and bounded',async()=>{
       for(const name of ['x-emby-token','x-emby-authorization','authorization','cookie','x-forwarded-for','x-real-ip'])assert.equal(h[name],undefined,`${name} must never ride a warm probe`);
     }
   }finally{await close(relay);await close(upstream)}
+});
+
+test('shouldRewriteM3u8RootPaths gates strictly to non-partial 2xx HLS manifests',()=>{
+  assert.equal(shouldRewriteM3u8RootPaths({method:'GET',status:200,headers:{'content-type':'application/vnd.apple.mpegurl'},pathname:'/emby/master.m3u8'}),true);
+  assert.equal(shouldRewriteM3u8RootPaths({method:'GET',status:200,headers:{'content-type':'application/octet-stream'},pathname:'/stream/index.m3u8'}),true);
+  assert.equal(shouldRewriteM3u8RootPaths({method:'HEAD',status:200,headers:{'content-type':'application/vnd.apple.mpegurl'},pathname:'/master.m3u8'}),false);
+  assert.equal(shouldRewriteM3u8RootPaths({method:'GET',status:206,headers:{'content-type':'application/vnd.apple.mpegurl','content-range':'bytes 0-10/20'},pathname:'/master.m3u8'}),false);
+  assert.equal(shouldRewriteM3u8RootPaths({method:'GET',status:204,headers:{'content-type':'application/vnd.apple.mpegurl'},pathname:'/master.m3u8'}),false);
+  assert.equal(shouldRewriteM3u8RootPaths({method:'GET',status:304,headers:{'content-type':'application/vnd.apple.mpegurl'},pathname:'/master.m3u8'}),false);
+  assert.equal(shouldRewriteM3u8RootPaths({method:'GET',status:404,headers:{'content-type':'application/vnd.apple.mpegurl'},pathname:'/master.m3u8'}),false);
+  assert.equal(shouldRewriteM3u8RootPaths({method:'GET',status:200,headers:{'content-type':'application/vnd.apple.mpegurl',range:'bytes=0-10'},pathname:'/master.m3u8'}),false);
+  assert.equal(shouldRewriteM3u8RootPaths({method:'GET',status:200,headers:{'content-type':'application/json'},pathname:'/Items/1/PlaybackInfo'}),false);
+});
+
+test('HLS m3u8 root-relative paths are prefixed across chunk boundaries and CRLF while preserving external and already-prefixed paths',async()=>{
+  const key=deriveKey('h'.repeat(32)),secret='secret-hls-key';
+  const manifestPart1='#EXTM3U\r\n#EXT-X-KEY:METHOD=AES-128,URI="/emby/api/online-';
+  const manifestPart2=`media/stream.key?play_token=1"\r\n#EXT-X-MAP:URI="/emby/init.mp4"\r\n#EXT-X-MAP:URI="/fyms/${secret}/already.mp4"\r\n#EXT-X-MAP:URI="//cdn.example/proto.mp4"\r\n#EXT-X-MAP:URI="https://cdn.example/ext.mp4"\r\n/emby/api/online-media/stream.ts?play_token=1\r\n//cdn.example/a.ts\r\nhttps://cdn.example/b.ts\r\n/fyms/${secret}/existing.ts`;
+  const upstream=http.createServer((q,s)=>{
+    if(q.url.startsWith('/master.m3u8')){
+      s.writeHead(200,{'content-type':'application/vnd.apple.mpegurl'});
+      s.write(manifestPart1);
+      return setImmediate(()=>s.end(manifestPart2));
+    }
+    if(q.url.startsWith('/emby/api/online-media/stream.key')){
+      s.writeHead(200,{'content-type':'application/octet-stream'});
+      return s.end('KEYDATA');
+    }
+    if(q.url.startsWith('/emby/api/online-media/stream.ts')){
+      s.writeHead(200,{'content-type':'video/mp2t'});
+      return s.end('TSDATA');
+    }
+    s.writeHead(404);s.end('not found');
+  }),up=await listen(upstream);
+  const store={data:{routes:[{id:'fyms',alias:'fyms',enabled:true,accessMode:'key',keyDigest:tokenDigest(secret,key),upstreams:[`http://127.0.0.1:${up}`],allowPrivate:true}]}};
+  const relay=http.createServer(makeProxyHandler(store,key)),port=await listen(relay);
+
+  const r=await request(port,`/fyms/${secret}/master.m3u8`,{headers:{host:'relay.test'}});
+  assert.equal(r.status,200);
+  const body=r.body.toString('utf8');
+  const expected=[
+    '#EXTM3U',
+    `#EXT-X-KEY:METHOD=AES-128,URI="/fyms/${secret}/emby/api/online-media/stream.key?play_token=1"`,
+    `#EXT-X-MAP:URI="/fyms/${secret}/emby/init.mp4"`,
+    `#EXT-X-MAP:URI="/fyms/${secret}/already.mp4"`,
+    '#EXT-X-MAP:URI="//cdn.example/proto.mp4"',
+    '#EXT-X-MAP:URI="https://cdn.example/ext.mp4"',
+    `/fyms/${secret}/emby/api/online-media/stream.ts?play_token=1`,
+    '//cdn.example/a.ts',
+    'https://cdn.example/b.ts',
+    `/fyms/${secret}/existing.ts`
+  ].join('\r\n');
+  assert.equal(body,expected);
+
+  const keyRes=await request(port,`/fyms/${secret}/emby/api/online-media/stream.key?play_token=1`,{headers:{host:'relay.test'}});
+  assert.equal(keyRes.status,200);assert.equal(keyRes.body.toString(),'KEYDATA');
+  const tsRes=await request(port,`/fyms/${secret}/emby/api/online-media/stream.ts?play_token=1`,{headers:{host:'relay.test'}});
+  assert.equal(tsRes.status,200);assert.equal(tsRes.body.toString(),'TSDATA');
+
+  await close(relay);await close(upstream);
+});
+
+test('HLS m3u8 root-relative path rewrite decodes gzip manifests and dedupes upstream basePath',async()=>{
+  const zlib=await import('node:zlib');
+  const manifest='#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="/emby/key.bin"\n/emby/seg.ts\n';
+  const upstream=http.createServer((_q,s)=>{
+    const body=zlib.gzipSync(manifest);
+    s.writeHead(200,{'content-type':'application/vnd.apple.mpegurl','content-encoding':'gzip','content-length':String(body.length)});
+    s.end(body);
+  }),up=await listen(upstream),key=deriveKey('g'.repeat(32));
+  const store={data:{routes:[{id:'gm3u8',alias:'emu',enabled:true,accessMode:'alias_only',upstreams:[`http://127.0.0.1:${up}/emby`],allowPrivate:true}]}};
+  const relay=http.createServer(makeProxyHandler(store,key)),port=await listen(relay);
+  const r=await request(port,'/emu/master.m3u8',{headers:{host:'relay.test'}});
+  assert.equal(r.status,200);
+  assert.equal(r.headers['content-encoding'],undefined);
+  assert.equal(r.body.toString('utf8'),'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="/emu/key.bin"\n/emu/seg.ts\n');
+  await close(relay);await close(upstream);
 });
