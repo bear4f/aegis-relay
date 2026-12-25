@@ -14,9 +14,29 @@ function probeError(error) {
 }
 
 export function probe(value,{allowPrivate=false,tlsVerify=true,timeout=8000}={}){
-  return new Promise(resolve=>{const started=Date.now(),url=new URL(value),transport=url.protocol==='https:'?https:http;let settled=false;
+  return new Promise(resolve=>{const started=Date.now(),url=new URL(value),transport=url.protocol==='https:'?https:http;let settled=false,tls=null;
     const finish=result=>{if(settled)return;settled=true;resolve({target:'[encrypted upstream]',latencyMs:Date.now()-started,...result})};
-    const req=transport.request({protocol:url.protocol,hostname:url.hostname,port:url.port,path:(url.pathname.replace(/\/$/,'')||'')+'/System/Info/Public',method:'GET',headers:{accept:'application/json','user-agent':'AegisRelay-Diagnostics/1'},timeout,rejectUnauthorized:tlsVerify,lookup:guardedLookup(allowPrivate)},res=>{let version='',body='';const status=res.statusCode||0;res.setEncoding('utf8');res.on('data',c=>{if(body.length<4096)body+=c});res.on('aborted',()=>finish({online:false,status,error:'上游响应中途断开'}));res.on('error',err=>finish({online:false,status,error:probeError(err)}));res.on('end',()=>{try{version=JSON.parse(body).Version||''}catch{}let cert;try{cert=res.socket?.getPeerCertificate?.()}catch{}finish({online:status<500,status,embyVersion:version,tls:url.protocol==='https:'?{authorized:res.socket?.authorized===true,issuer:cert?.issuer?.O||cert?.issuer?.CN||'',validTo:cert?.valid_to||''}:null})})});
+    const captureTls=socket=>{
+      if(url.protocol!=='https:'||!socket)return;
+      let cert;try{cert=socket.getPeerCertificate?.()}catch{}
+      const validTo=cert?.valid_to||'',issuer=cert?.issuer?.O||cert?.issuer?.CN||'',authorized=socket.authorized===true;
+      if(!tls||(!tls.validTo&&validTo)||(!tls.authorized&&authorized))tls={authorized,issuer,validTo};
+    };
+    const req=transport.request({protocol:url.protocol,hostname:url.hostname,port:url.port,path:(url.pathname.replace(/\/$/,'')||'')+'/System/Info/Public',method:'GET',headers:{accept:'application/json','user-agent':'AegisRelay-Diagnostics/1'},timeout,rejectUnauthorized:tlsVerify,lookup:guardedLookup(allowPrivate)},res=>{
+      // Node 22 detaches res.socket back to the keep-alive pool before 'end' fires, so capture TLS
+      // state as soon as response headers arrive (and on secureConnect below).
+      captureTls(res.socket||req.socket);
+      let version='',body='';const status=res.statusCode||0;res.setEncoding('utf8');
+      res.on('data',c=>{if(body.length<4096)body+=c});
+      res.on('aborted',()=>finish({online:false,status,error:'上游响应中途断开'}));
+      res.on('error',err=>finish({online:false,status,error:probeError(err)}));
+      res.on('end',()=>{captureTls(res.socket||req.socket);try{version=JSON.parse(body).Version||''}catch{}finish({online:status<500,status,embyVersion:version,tls:url.protocol==='https:'?(tls||{authorized:false,issuer:'',validTo:''}):null})});
+    });
+    req.on('socket',socket=>{
+      if(url.protocol!=='https:')return;
+      if(socket.connecting)socket.once('secureConnect',()=>captureTls(socket));
+      else captureTls(socket);
+    });
     req.on('timeout',()=>req.destroy(Object.assign(new Error('timeout'),{code:'ETIMEDOUT'})));req.on('error',err=>finish({online:false,error:probeError(err)}));req.end();
   });
 }
